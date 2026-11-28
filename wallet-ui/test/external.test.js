@@ -243,11 +243,19 @@ describe('discovery state machine', () => {
   it('admits Solana wallets from window.navigator.wallets queue on start', () => {
     const events = new EventTarget();
     const clock = manualClock();
-    const queued = solanaWallet({ name: 'Phantom' });
-    const globals = { navigator: { wallets: [(api) => api.register(queued)] } };
+    const queuedFn = solanaWallet({ name: 'Phantom' });
+    const queuedObj = solanaWallet({ name: 'Solflare' });
+    const globals = {
+      navigator: {
+        wallets: [
+          (api) => api.register(queuedFn),
+          { method: 'register', callback: (api) => api.register(queuedObj) },
+        ],
+      },
+    };
     const d = createDiscovery({ events, globals, schedule: clock.schedule, unschedule: clock.unschedule });
     d.start();
-    expect(d.snapshot().solana.map((w) => w.name)).toEqual(['Phantom']);
+    expect(d.snapshot().solana.map((w) => w.name).sort()).toEqual(['Phantom', 'Solflare']);
     d.stop();
   });
 

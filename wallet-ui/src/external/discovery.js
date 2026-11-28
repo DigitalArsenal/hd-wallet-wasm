@@ -209,9 +209,12 @@ export function createDiscovery({
     const queue = globals?.navigator?.wallets;
     if (!Array.isArray(queue) || queue.length === 0) return;
     for (const item of queue) {
-      if (typeof item === 'function') {
+      const fn = typeof item === 'function'
+        ? item
+        : (item && typeof item.callback === 'function' ? item.callback : null);
+      if (fn) {
         try {
-          item(registerApi);
+          fn(registerApi);
         } catch {
           /* a wallet's callback is foreign code; its failure is its own */
         }
