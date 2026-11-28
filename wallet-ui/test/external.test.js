@@ -240,6 +240,48 @@ describe('discovery state machine', () => {
     d.stop();
   });
 
+  it('admits Solana wallets from window.navigator.wallets queue on start', () => {
+    const events = new EventTarget();
+    const clock = manualClock();
+    const queued = solanaWallet({ name: 'Phantom' });
+    const globals = { navigator: { wallets: [(api) => api.register(queued)] } };
+    const d = createDiscovery({ events, globals, schedule: clock.schedule, unschedule: clock.unschedule });
+    d.start();
+    expect(d.snapshot().solana.map((w) => w.name)).toEqual(['Phantom']);
+    d.stop();
+  });
+
+  it('falls back to window.phantom.solana and window.phantom.ethereum when events do not fire', async () => {
+    const events = new EventTarget();
+    const clock = manualClock();
+    const sig = new Uint8Array(64).fill(7);
+    const globals = {
+      phantom: {
+        solana: {
+          isPhantom: true,
+          connect: async () => ({ publicKey: { toBase58: () => SOL_SYSTEM, toBytes: () => new Uint8Array(32) } }),
+          signMessage: async () => ({ signature: sig }),
+        },
+        ethereum: {
+          isPhantom: true,
+          request: async () => [],
+        },
+      },
+    };
+    const d = createDiscovery({ events, globals, schedule: clock.schedule, unschedule: clock.unschedule });
+    d.start();
+    clock.advance(ANNOUNCE_SCHEDULE_MS[ANNOUNCE_SCHEDULE_MS.length - 1]);
+    const view = d.snapshot();
+    expect(view.solana).toHaveLength(1);
+    expect(view.solana[0].name).toBe('Phantom');
+    const connected = await connectSolana(view.solana[0].wallet);
+    expect(connected.accounts[0].address).toBe(SOL_SYSTEM);
+    const signed = await signSolanaMessage(view.solana[0].wallet, connected.walletAccounts[0], new Uint8Array([1, 2, 3]));
+    expect(signed).toEqual(sig);
+    expect(view.legacy?.info?.name).toBe('Phantom');
+    d.stop();
+  });
+
   it('refuses non-Solana and connect-less standard wallets', () => {
     expect(isSolanaStandardWallet(solanaWallet({ chains: ['eip155:1'] }))).toBe(false);
     expect(isSolanaStandardWallet(solanaWallet({ features: {} }))).toBe(false);
