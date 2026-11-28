@@ -364,13 +364,14 @@ function decodeBase64url32(value) {
   return bytes;
 }
 
-function appendRow(document, container, label, value) {
+function appendRow(document, container, label, value, title = '') {
   const row = document.createElement('div');
   row.className = 'wallet-confirmation-row';
   const labelNode = document.createElement('strong');
   labelNode.textContent = label;
   const valueNode = document.createElement('span');
   valueNode.textContent = value;
+  if (title && title !== value) valueNode.title = title;
   row.append(labelNode, valueNode);
   container.append(row);
 }
@@ -383,67 +384,89 @@ function hostOf(origin) {
   }
 }
 
+function compactAddress(value) {
+  const text = String(value ?? '').trim();
+  if (text.length <= 20) return text;
+  return `${text.slice(0, 8)}…${text.slice(-6)}`;
+}
+
+function walletAddressOf(identity) {
+  if (!identity || typeof identity !== 'object') return '';
+  const direct = [
+    identity.solanaAddress,
+    identity.ethereumAddress,
+    identity.addresses?.solana,
+    identity.addresses?.ethereum,
+  ].find((value) => typeof value === 'string' && value.trim().length > 0);
+  if (direct) return direct.trim();
+  if (Array.isArray(identity.keys)) {
+    const authKey = identity.keys.find((key) => key?.purpose === 'sdn-authentication') ?? identity.keys[0];
+    const pub = String(authKey?.publicKeyHex ?? authKey?.keyId ?? '').trim();
+    if (pub) return pub;
+  }
+  return String(identity.accountXpub ?? '').trim();
+}
+
 const SHARE_DETAIL = 'The site sees your public key and address. It cannot spend or sign anything without asking you.';
 
 /**
- * What a person is about to confirm, in words: a sentence, the few facts it
- * rests on, and the button's verb (owner 2026-10-07: "simplify this screen to
- * just say what I'm about to confirm"). Transaction ids, hashes, registry
- * releases, expiry and key ids are the wallet's checks, not the person's, so
- * they are not shown.
+ * What a person is about to confirm, in brief: origin, wallet address, and the
+ * action buttons (owner 2026-10-07 & 2026-11-28: non-scrollable, no technical
+ * metadata dump — just briefly show origin and wallet address, then buttons).
  */
-export function describeTransaction(binding, request = {}) {
-  const host = hostOf(binding.requestOrigin);
+export function describeTransaction(binding, request = {}, identity = null) {
+  const origin = String(binding.requestOrigin ?? '').trim();
+  const host = hostOf(origin);
   const name = String(binding.clientDisplayName ?? '').trim();
   const who = name || host;
-  const facts = name && host && name !== host ? [['Site', host]] : [];
+  const fullWallet = walletAddressOf(identity);
+  const baseFacts = [
+    ...(origin ? [['Origin', origin, origin]] : []),
+    ...(fullWallet ? [['Wallet', compactAddress(fullWallet), fullWallet]] : []),
+  ];
   const about = (title, detail, action, extra = []) => ({
     title,
     detail,
     action,
-    facts: [...facts, ...extra].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== ''),
+    facts: [...baseFacts, ...extra].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== ''),
   });
   switch (binding.operation) {
     case 'sdn.auth.raw-challenge.v1':
     case 'sdn.auth.jcs-envelope.v2':
-      return about(`Sign in to ${who}`, 'This proves you hold this wallet. Nothing is paid, sent or shared.', 'Sign in');
+      return about(`Sign in to ${who}`, '', 'Sign in');
     case 'sdn.wallet.connect.v1':
       return about(`Connect your wallet to ${who}`, SHARE_DETAIL, 'Connect');
     case 'sdn.wallet.account.v1':
       return about(`Share your account with ${who}`, SHARE_DETAIL, 'Share');
     case 'sdn.auth.publish-request.v1':
-      return about(`Publish to ${hostOf(request.providerOrigin)}`, 'One signed publication of exactly this data. It grants no session and no later writes.', 'Publish', [
+      return about(`Publish to ${hostOf(request.providerOrigin)}`, '', 'Publish', [
         ['Provider', request.providerOrigin],
         ['Data', request.entityName],
-        ['Schema', request.schema],
         ['Documents', request.documentCount],
       ]);
     case 'sdn.asset-review.authority-activation.v1':
-      return about('Activate asset review', `Your key becomes the asset reviewer ${who} accepts.`, 'Activate');
+      return about('Activate asset review', '', 'Activate');
     case 'sdn.asset-review.decision.v1': {
       const approve = request.decision !== 'disapprove';
-      return about(approve ? 'Approve this model' : 'Disapprove this model', `Your decision is signed and published by ${who}.`, approve ? 'Approve' : 'Disapprove', [
+      return about(approve ? 'Approve this model' : 'Disapprove this model', '', approve ? 'Approve' : 'Disapprove', [
         ['Model', String(request.candidateKey ?? '').replace(/^asset-review:/u, '').replace(/:[0-9a-f]{64}$/u, '')],
-        ['Note', request.note],
       ]);
     }
     case 'sdn.wallet.field-open.v1': {
       const count = Array.isArray(request.fields) ? request.fields.length : 0;
-      return about(`Open ${count} encrypted ${count === 1 ? 'field' : 'fields'} for ${who}`,
-        'Your wallet decrypts fields sealed to your encryption key for this site and gives the site their contents. Your keys stay in the wallet.',
-        'Open', [['Fields', count]]);
+      return about(`Open ${count} encrypted ${count === 1 ? 'field' : 'fields'} for ${who}`, '', 'Open');
     }
     case 'sdn.wallet.key-unwrap.v1':
-      return about(`Reopen a database for ${who}`,
-        'Your wallet unwraps the key of this one database, sealed to your encryption key for this site, and gives that key to the site. Your wallet keys stay in the wallet.',
-        'Reopen', [['Database', String(request.context ?? '').split('|')[2]]]);
+      return about(`Reopen a database for ${who}`, '', 'Reopen', [
+        ['Database', String(request.context ?? '').split('|')[2]],
+      ]);
     default:
       return about(`Confirm a request from ${who}`, '', 'Confirm');
   }
 }
 
-export function renderTransactionConfirmation(container, { binding, document, request }) {
-  const about = describeTransaction(binding, request ?? {});
+export function renderTransactionConfirmation(container, { binding, document, identity = null, request }) {
+  const about = describeTransaction(binding, request ?? {}, identity);
   container.replaceChildren();
   const heading = document.createElement('h1');
   heading.id = 'wallet-confirmation-heading';
@@ -455,7 +478,7 @@ export function renderTransactionConfirmation(container, { binding, document, re
     detail.textContent = about.detail;
     container.append(detail);
   }
-  for (const [label, value] of about.facts) appendRow(document, container, label, String(value));
+  for (const [label, value, title] of about.facts) appendRow(document, container, label, String(value), title ?? '');
   return container;
 }
 
@@ -528,7 +551,7 @@ async function signPublication({ assertCurrent, binding, capabilities, handle, i
   return buildSdnPublishResult({ ...signed, challengeId: challenge.challenge_id, challengeBase64url });
 }
 
-export function requestTrustedConfirmation({ binding, document, request, offerRemember = false }) {
+export function requestTrustedConfirmation({ binding, document, identity = null, request, offerRemember = false }) {
   const previousFocus = document.activeElement ?? null;
   const root = document.createElement('section');
   root.className = 'wallet-confirmation';
@@ -536,7 +559,7 @@ export function requestTrustedConfirmation({ binding, document, request, offerRe
   root.setAttribute?.('aria-modal', 'true');
   root.setAttribute?.('aria-labelledby', 'wallet-confirmation-heading');
   root.tabIndex = -1;
-  renderTransactionConfirmation(root, { binding, document, request });
+  renderTransactionConfirmation(root, { binding, document, identity, request });
   let remember = null;
   if (offerRemember) {
     const label = document.createElement('label');

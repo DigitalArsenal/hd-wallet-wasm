@@ -40,6 +40,66 @@ export const SOLANA_APP_READY = 'wallet-standard:app-ready';
  */
 export const ANNOUNCE_SCHEDULE_MS = Object.freeze([250, 750, 2000]);
 
+/** Wrap a legacy injected Solana provider (such as window.phantom.solana or
+ *  window.solana) into the Wallet Standard shape so connectSolana and
+ *  signSolanaMessage work uniformly when Wallet Standard events did not fire. */
+function adaptInjectedSolanaProvider(provider) {
+  if (!provider || typeof provider.connect !== 'function') return null;
+  const name = provider.isPhantom
+    ? 'Phantom'
+    : provider.isSolflare
+      ? 'Solflare'
+      : provider.isBackpack
+        ? 'Backpack'
+        : 'Solana wallet';
+  const chains = ['solana:mainnet'];
+  const features = {
+    'standard:connect': {
+      connect: async () => {
+        const result = await provider.connect();
+        const pk = result?.publicKey ?? provider.publicKey;
+        const address = typeof pk?.toBase58 === 'function' ? pk.toBase58() : String(pk ?? '').trim();
+        const publicKey = typeof pk?.toBytes === 'function' ? pk.toBytes() : undefined;
+        if (!address) return { accounts: [] };
+        return {
+          accounts: [
+            {
+              address,
+              ...(publicKey ? { publicKey } : {}),
+              chains,
+              features: Object.keys(features),
+            },
+          ],
+        };
+      },
+    },
+  };
+  if (typeof provider.disconnect === 'function') {
+    features['standard:disconnect'] = {
+      disconnect: () => provider.disconnect(),
+    };
+  }
+  if (typeof provider.signMessage === 'function') {
+    features['solana:signMessage'] = {
+      signMessage: async ({ message }) => {
+        const res = await provider.signMessage(message, 'utf8');
+        const signature = res instanceof Uint8Array ? res : res?.signature;
+        return [{ signature }];
+      },
+    };
+  }
+  if (typeof provider.signAndSendTransaction === 'function') {
+    features['solana:signAndSendTransaction'] = {
+      signAndSendTransaction: async ({ transaction }) => {
+        const res = await provider.signAndSendTransaction(transaction);
+        const signature = res instanceof Uint8Array || typeof res === 'string' ? res : res?.signature;
+        return [{ signature }];
+      },
+    };
+  }
+  return Object.freeze({ name, icon: null, chains, features });
+}
+
 /** A Wallet Standard wallet is admissible on the Solana lane when it can
  *  connect and claims at least one solana: chain. */
 export function isSolanaStandardWallet(wallet) {
@@ -145,7 +205,27 @@ export function createDiscovery({
     }
   };
 
+  const drainNavigatorWallets = () => {
+    const queue = globals?.navigator?.wallets;
+    if (!Array.isArray(queue) || queue.length === 0) return;
+    for (const item of queue) {
+      const fn = typeof item === 'function'
+        ? item
+        : (item && typeof item.callback === 'function' ? item.callback : null);
+      if (fn) {
+        try {
+          fn(registerApi);
+        } catch {
+          /* a wallet's callback is foreign code; its failure is its own */
+        }
+      } else if (item && typeof item === 'object') {
+        admitSolana(item);
+      }
+    }
+  };
+
   const request = () => {
+    drainNavigatorWallets();
     try {
       events.dispatchEvent(new CustomEvent(EVM_REQUEST));
       events.dispatchEvent(new CustomEvent(SOLANA_APP_READY, { detail: registerApi }));
@@ -156,13 +236,25 @@ export function createDiscovery({
 
   const settle = () => {
     settled = true;
+    drainNavigatorWallets();
+    // Legacy Solana fallback: if a wallet like Phantom injected
+    // window.phantom.solana or window.solana without answering app-ready,
+    // wrap it into the Wallet Standard shape so it remains usable.
+    if (solana.size === 0) {
+      const injectedSolana = globals?.phantom?.solana ?? globals?.solana;
+      const adapted = adaptInjectedSolanaProvider(injectedSolana);
+      if (adapted) admitSolana(adapted);
+    }
     // Legacy last resort: nothing announced over the whole window, but a
-    // pre-6963 injector left `ethereum` behind. Feature-detected, never
-    // UA-sniffed, and identified honestly as legacy — no invented branding.
-    const injected = globals?.ethereum;
+    // pre-6963 injector left `ethereum` (or `phantom.ethereum`) behind.
+    // Feature-detected, never UA-sniffed, and identified honestly.
+    const injected = globals?.ethereum ?? globals?.phantom?.ethereum;
     if (evm.size === 0 && injected && typeof injected.request === 'function') {
+      const fallbackName = !globals?.ethereum && injected.isPhantom
+        ? 'Phantom'
+        : 'Injected wallet (legacy)';
       legacy = Object.freeze({
-        info: Object.freeze({ uuid: '', name: 'Injected wallet (legacy)', rdns: '', icon: null }),
+        info: Object.freeze({ uuid: '', name: fallbackName, rdns: '', icon: null }),
         provider: injected,
       });
     }
