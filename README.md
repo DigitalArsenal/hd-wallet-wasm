@@ -483,7 +483,7 @@ cmake --build build-wasm --parallel
 
 ## FIPS 140-3 Compliance
 
-HD Wallet WASM supports FIPS 140-3 compliance through an optional OpenSSL 3.0.9 backend with the FIPS Provider. This is essential for applications requiring government-grade cryptographic compliance (financial institutions, healthcare, defense contractors, etc.).
+HD Wallet WASM supports FIPS 140-3 compliance through an optional OpenSSL 3.5.4 backend with the FIPS Provider. This is essential for applications requiring government-grade cryptographic compliance (financial institutions, healthcare, defense contractors, etc.).
 
 ### Overview
 
@@ -492,7 +492,7 @@ The library provides two cryptographic backends:
 | Backend | Use Case | Certification |
 |---------|----------|---------------|
 | **Crypto++** (default) | General purpose, all curves | Not FIPS certified |
-| **OpenSSL FIPS** | Compliance-critical operations | FIPS 140-3 Certificate #4282 |
+| **OpenSSL FIPS** | Compliance-critical operations | FIPS 203/204/205 algorithms (OpenSSL 3.5.4; not a validated module) |
 
 When OpenSSL is enabled, FIPS-approved algorithms automatically route through OpenSSL while non-approved algorithms (secp256k1, Ed25519, Keccak) continue using Crypto++.
 
@@ -533,7 +533,7 @@ When OpenSSL is enabled, FIPS-approved algorithms automatically route through Op
 #### Step 1: Build OpenSSL for WebAssembly
 
 ```bash
-# First time only - builds OpenSSL 3.0.9 with FIPS provider for WASM
+# First time only - builds OpenSSL 3.5.4 with FIPS provider for WASM
 cd openssl-fips
 ./build.sh
 cd ..
@@ -628,7 +628,7 @@ if (wallet.isOpenSSLFips()) {
 #### What FIPS Mode Provides
 
 - ✅ **Certified Algorithms**: SHA-2, AES-GCM, ECDSA P-256/P-384, ECDH, HKDF, PBKDF2
-- ✅ **Validated Implementation**: OpenSSL 3.0.9 FIPS Provider (Certificate #4282)
+- **OpenSSL 3.5.4 provider**: FIPS 203 ML-KEM, FIPS 204 ML-DSA and FIPS 205 SLH-DSA are native in OpenSSL 3.5. The CMVP certificate #4282 covers OpenSSL 3.0.9, not 3.5.4; this build is not a validated module.
 - ✅ **Approved DRBG**: NIST SP 800-90A compliant random generation
 - ✅ **Key Zeroization**: FIPS-compliant key destruction
 

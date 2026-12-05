@@ -127,9 +127,9 @@ const FROZEN_TOOLCHAIN = Object.freeze({
     version: '4.0.0',
   },
   openssl: {
-    sourceArchive: 'openssl-3.0.9.tar.gz',
-    sourceSha256: 'eb1ab04781474360f77c318ab89d8c5a03abc38e63d65a603cabbf1b00a1dc90',
-    version: '3.0.9',
+    sourceArchive: 'openssl-3.5.4.tar.gz',
+    sourceSha256: '967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99',
+    version: '3.5.4',
   },
   cryptopp: {
     commit: '843d74c7c97f9e19a615b8ff3c0ca06599ca501b',
@@ -468,9 +468,9 @@ export function validateWorkflowArtifactReport(report, expected) {
 export function validateOpenSslBuildScript(script) {
   if (typeof script !== 'string') fail('OpenSSL build script must be text');
   if (!script.includes(
-    "OPENSSL_SHA256='eb1ab04781474360f77c318ab89d8c5a03abc38e63d65a603cabbf1b00a1dc90'",
+    "OPENSSL_SHA256='967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99'",
   )) fail('OpenSSL SHA-256 is not frozen');
-  if (!script.includes("OPENSSL_INSTALL_PREFIX='/hd-wallet-build/openssl-3.0.9'")
+  if (!script.includes("OPENSSL_INSTALL_PREFIX='/hd-wallet-build/openssl-3.5.4'")
       || !script.includes('--prefix="${OPENSSL_INSTALL_PREFIX}"')
       || !script.includes('--openssldir="${OPENSSL_OPENSSLDIR}"')) {
     fail('OpenSSL build does not use the deterministic prefix');
@@ -523,7 +523,7 @@ export function validateCiLocalScript(script) {
     'npm run test:relay',
     'npm run test:browser',
     'npm run test:packed',
-    'npm run verify:release -- --version 2.2.2 --source-ref HEAD --skip-tag',
+    'npm run verify:release -- --version 2.3.0 --source-ref HEAD --skip-tag',
     'git diff --exit-code',
   ];
   let prior = -1;
@@ -691,7 +691,7 @@ export function validatePublishWorkflow(yaml) {
     '--workflow-artifact-attestation',
   ]) if (!yaml.includes(text)) fail(`publish workflow is missing ${text}`);
   const exactSubjects = `subject-path: |
-            \${{ runner.temp }}/sdn-wallet-artifacts/origin-service/sdn-wallet-origin-2.2.2-node24-linux-x64.tar.gz
+            \${{ runner.temp }}/sdn-wallet-artifacts/origin-service/sdn-wallet-origin-2.3.0-node24-linux-x64.tar.gz
             \${{ runner.temp }}/sdn-wallet-artifacts/wallet-release-report/release-report.v1.json`;
   if (!yaml.includes(exactSubjects)
       || (yaml.match(/actions\/attest@/gu) ?? []).length !== 1) {
@@ -778,8 +778,27 @@ async function assertLineage(sourceRef) {
         cwd: repositoryDirectory,
         stdio: 'pipe',
       });
-    } catch {
-      fail(`required lineage ancestor is absent: ${commit}`);
+    } catch (error) {
+      // Same question by plain reachability: is the commit in sourceRef's history?
+      // Pull-request runs (refs/pull/N/merge) have reported "absent" from
+      // merge-base alone while the commit is an ancestor; this answer does not
+      // depend on merge-base's generation-number shortcuts.
+      let reachable = false;
+      try {
+        reachable = execFileSync('git', ['rev-list', sourceRef], {
+          cwd: repositoryDirectory,
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).split('\n').includes(commit);
+      } catch {
+        reachable = false;
+      }
+      if (!reachable) {
+        const stderr = String(error?.stderr ?? '').trim().slice(0, 400);
+        fail(`required lineage ancestor is absent: ${commit}`
+          + ` (git merge-base exit ${error?.status ?? 'unknown'}${stderr ? `: ${stderr}` : ''})`);
+      }
     }
   }
 }

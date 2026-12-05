@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const CANONICAL_OPENSSL_PREFIX = '/hd-wallet-build/openssl-3.0.9';
+const CANONICAL_OPENSSL_PREFIX = '/hd-wallet-build/openssl-3.5.4';
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const WASM_MAGIC = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 const OPENSSL_BUILD_PATH_MARKER = '/hd-wallet-build/openssl-';

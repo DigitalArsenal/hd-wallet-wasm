@@ -6,11 +6,17 @@ set -euo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly BUILD_DIR="${SCRIPT_DIR}/build"
 readonly DIST_DIR="${SCRIPT_DIR}/dist"
-readonly OPENSSL_VERSION='3.0.9'
-readonly OPENSSL_SHA256='eb1ab04781474360f77c318ab89d8c5a03abc38e63d65a603cabbf1b00a1dc90'
+# Native (host) build of the same verified source. The native library and the
+# SDN post-quantum primitives (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205
+# SLH-DSA) need OpenSSL 3.5; distribution OpenSSL packages (Ubuntu 24.04 ships
+# 3.0.13) do not have them.
+readonly NATIVE_DIST_DIR="${SCRIPT_DIR}/dist-native"
+readonly OPENSSL_VERSION='3.5.4'
+readonly OPENSSL_SHA256='967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99'
 readonly OPENSSL_URL="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
-readonly OPENSSL_INSTALL_PREFIX='/hd-wallet-build/openssl-3.0.9'
+readonly OPENSSL_INSTALL_PREFIX='/hd-wallet-build/openssl-3.5.4'
 readonly OPENSSL_OPENSSLDIR="${OPENSSL_INSTALL_PREFIX}/ssl"
+readonly OPENSSL_NATIVE_PREFIX='/hd-wallet-build/openssl-3.5.4-native'
 readonly EMSDK_DIR="${SCRIPT_DIR}/../build-wasm/_deps/emsdk-src"
 readonly EMSCRIPTEN_DIR="${EMSDK_DIR}/upstream/emscripten"
 
@@ -126,6 +132,34 @@ prepare_verified_source() {
   readonly SOURCE_DIR
 }
 
+build_native() {
+  local jobs
+  local native_build="${TEMP_ROOT}/native-build"
+  jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+  mkdir -p "${native_build}" "${STAGED_NATIVE_DIST}/lib" "${STAGED_NATIVE_DIST}/include/openssl"
+  log "building native OpenSSL ${OPENSSL_VERSION} out of tree"
+  # Runs before the in-tree WebAssembly configure so the source tree is clean,
+  # and in a subshell so no Emscripten toolchain variable reaches it.
+  (
+    unset AR CC CFLAGS RANLIB
+    cd "${native_build}"
+    perl "${SOURCE_DIR}/Configure" \
+      --prefix="${OPENSSL_NATIVE_PREFIX}" \
+      --openssldir="${OPENSSL_NATIVE_PREFIX}/ssl" \
+      no-shared \
+      no-dso \
+      no-engine \
+      no-tests \
+      no-ui-console
+    make -j"${jobs}" build_libs
+  )
+  [[ -s "${native_build}/libcrypto.a" ]] || die 'native libcrypto.a is missing or empty'
+  cp "${native_build}/libcrypto.a" "${STAGED_NATIVE_DIST}/lib/libcrypto.a"
+  # Static headers from the verified source, then the generated ones for this host.
+  cp "${SOURCE_DIR}/include/openssl/"*.h "${STAGED_NATIVE_DIST}/include/openssl/"
+  cp "${native_build}/include/openssl/"*.h "${STAGED_NATIVE_DIST}/include/openssl/"
+}
+
 configure_and_build() {
   local jobs
   jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
@@ -179,20 +213,26 @@ stage_output() {
   # used as a build input; only a fully verified new staged result is installed.
   [[ "${BUILD_DIR}" == "${SCRIPT_DIR}/build" ]] || die 'invalid build directory'
   [[ "${DIST_DIR}" == "${SCRIPT_DIR}/dist" ]] || die 'invalid dist directory'
+  [[ "${NATIVE_DIST_DIR}" == "${SCRIPT_DIR}/dist-native" ]] || die 'invalid native dist directory'
   rm -rf -- "${BUILD_DIR}" "${DIST_DIR}"
+  rm -rf -- "${NATIVE_DIST_DIR}"
   mv "${STAGED_DIST}" "${DIST_DIR}"
+  mv "${STAGED_NATIVE_DIST}" "${NATIVE_DIST_DIR}"
 }
 
 main() {
   check_prerequisites
   TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/hd-wallet-openssl.XXXXXX")"
   STAGED_DIST="${TEMP_ROOT}/dist"
-  readonly STAGED_DIST
+  STAGED_NATIVE_DIST="${TEMP_ROOT}/dist-native"
+  readonly STAGED_DIST STAGED_NATIVE_DIST
   prepare_verified_source
+  build_native
   configure_and_build
   reject_ephemeral_paths
   stage_output
   log "verified OpenSSL ${OPENSSL_VERSION} WebAssembly output installed at ${DIST_DIR}"
+  log "verified OpenSSL ${OPENSSL_VERSION} native output installed at ${NATIVE_DIST_DIR}"
 }
 
 main "$@"

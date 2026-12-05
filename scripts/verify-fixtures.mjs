@@ -35,6 +35,8 @@ assert(
 const INTEGRITY_PATH = 'test/fixtures/fixture-integrity.json';
 const INTEGRITY_PATHS = [
   'release/protocol/asset-review-v1.json',
+  'test/fixtures/pqc-fips-kat-v1.txt',
+  'test/fixtures/pqc-sdn-v2-vectors-v1.json',
   'test/fixtures/sdn-operation-wire-v1.json',
   'test/fixtures/sdn-publish-request-v1.json',
   'test/fixtures/sdn-remember-wallet-v2.json',
@@ -1883,7 +1885,7 @@ try {
   verifyPublishRequest(vectors);
   verifyProtocol();
   console.log(
-    'PASS: nine immutable fixture entries, 14/40/15 validation rows, one remembered-wallet KAT, 6+1+2 operation cases, and one publish request verified',
+    'PASS: eleven immutable fixture entries, 14/40/15 validation rows, one remembered-wallet KAT, 6+1+2 operation cases, and one publish request verified',
   );
 } catch (error) {
   console.error(`FAIL: ${error.message}`);

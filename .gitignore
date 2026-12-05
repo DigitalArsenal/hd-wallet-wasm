@@ -55,3 +55,4 @@ node_modules/
 
 # Downloaded wordlists (regenerate from official source)
 src/bip39_english.txt
+openssl-fips/dist-native/
