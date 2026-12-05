@@ -23,7 +23,7 @@
     "build:wallet-assets": "node scripts/build-wallet-assets.mjs --version 2.3.0",
     "test": "npm run test:offline-contracts && npm run test:release && npm run test:native && npm run test:wasm && npm run test:wallet-ui && npm run test:relay",
     "test:offline-contracts": "node scripts/verify-fixtures.mjs && node --test scripts/test-no-live-test-fetches.test.mjs && node scripts/test-no-live-test-fetches.mjs && node scripts/test-wasm-package-copy-contract.mjs && node scripts/test-wasm-tests-fail-closed.mjs && node scripts/test-capability-skip-contract.mjs && node scripts/test-offline-contract-wiring.mjs",
-    "test:native": "cmake -S . -B build-native -DHD_WALLET_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build-native --parallel && ctest --test-dir build-native --output-on-failure",
+    "test:native": "cmake -S . -B build-native -DHD_WALLET_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build-native && ctest --test-dir build-native --output-on-failure",
     "test:wasm": "npm --workspace hd-wallet-wasm test",
     "test:wallet-ui": "npm --workspace hd-wallet-ui test",
     "test:relay": "npm --workspace @sdn/wallet-relay test",
