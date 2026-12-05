@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
   createHash,
-  createPrivateKey,
   createPublicKey,
   sign as signData,
 } from 'node:crypto';
@@ -30,6 +29,7 @@ import {
   parseProvenanceInputArguments,
 } from '../../scripts/collect-provenance-inputs.mjs';
 import { canonicalizeJson } from '../../scripts/verify-provenance-evidence.mjs';
+import { testP256PrivateKey } from './test-keys.mjs';
 
 const fixture = JSON.parse(await readFile(new URL(
   './fixtures/npm-audit-signatures.v11.16.0.json',
@@ -37,26 +37,15 @@ const fixture = JSON.parse(await readFile(new URL(
 )));
 const PUBLISH_PREDICATE =
   'https://github.com/npm/attestation/tree/main/specs/publish/v0.1';
-// Deterministic test-only fixture keys. They protect no production identity or material.
-const PUBLISH_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgecpeZyPEcJu4OvGO
-XWUDxzSe3rworLMiSoJUkavc3IihRANCAAT6owBD8pkBRuzA2rRiCPrl4pDRYUaM
-fKsqQVTmeciNdlIV20e8EjGUfi/pJ0lGfaJ/D0omIKE6H5GrWi+QMxdh
------END PRIVATE KEY-----
-`;
-const LOG_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPcnHS2MCf26r2HEs
-tmdtpI2Kwb+ir9r+BnUMmFfQEUKhRANCAATqc9WaNhUFLzedVJwPfwYhAlYmiJ5G
-/TG1/ObRho28TFOMkKw/8gF5WKRxJCSNCEbF7Jeb9lbPAkOsQXcTDpNE
------END PRIVATE KEY-----
-`;
-const publishPrivateKey = createPrivateKey(PUBLISH_PRIVATE_KEY_PEM);
+// Deterministic test-only P-256 keys, built at runtime from fixed labels (see ./test-keys.mjs).
+// They protect no production identity or material.
+const publishPrivateKey = testP256PrivateKey('publish');
 const publishPublicKey = createPublicKey(publishPrivateKey);
 const publishPublicKeyPem = publishPublicKey.export({ type: 'spki', format: 'pem' }).toString();
 const publishPublicKeyDer = publishPublicKey.export({ type: 'spki', format: 'der' });
 const publishKeyId = `SHA256:${createHash('sha256').update(publishPublicKeyDer)
   .digest('base64').replace(/=+$/u, '')}`;
-const logPrivateKey = createPrivateKey(LOG_PRIVATE_KEY_PEM);
+const logPrivateKey = testP256PrivateKey('transparency-log');
 const logPublicKey = createPublicKey(logPrivateKey);
 const logPublicKeyPem = logPublicKey.export({ type: 'spki', format: 'pem' }).toString();
 const logPublicKeyDer = logPublicKey.export({ type: 'spki', format: 'der' });
@@ -105,9 +94,9 @@ function signLogEntry(entry) {
 function buildPublishBundle({ integratedTime, name, sha512 }) {
   const statement = {
     _type: 'https://in-toto.io/Statement/v0.1',
-    predicate: { name, registry: 'https://registry.npmjs.org', version: '2.2.2' },
+    predicate: { name, registry: 'https://registry.npmjs.org', version: '2.3.0' },
     predicateType: PUBLISH_PREDICATE,
-    subject: [{ digest: { sha512 }, name: `pkg:npm/${name}@2.2.2` }],
+    subject: [{ digest: { sha512 }, name: `pkg:npm/${name}@2.3.0` }],
   };
   const payloadType = 'application/vnd.in-toto+json';
   const payload = Buffer.from(canonicalizeJson(statement), 'utf8');
@@ -417,8 +406,8 @@ function syntheticTrustPolicy() {
       repository: 'https://github.com/DigitalArsenal/hd-wallet-wasm',
       repositoryId: '1142529413',
       repositoryOwnerId: '29587475',
-      sourceTag: 'v2.2.2',
-      version: '2.2.2',
+      sourceTag: 'v2.3.0',
+      version: '2.3.0',
       workflow: '.github/workflows/npm-publish.yml',
     },
     schemaVersion: 1,

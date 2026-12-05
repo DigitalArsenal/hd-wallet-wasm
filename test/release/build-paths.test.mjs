@@ -9,7 +9,7 @@ import {
   decodeInlineWasm,
 } from '../../scripts/verify-build-paths.mjs';
 
-const CANONICAL_PREFIX = '/hd-wallet-build/openssl-3.0.9';
+const CANONICAL_PREFIX = '/hd-wallet-build/openssl-3.5.4';
 const verifierPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../../scripts/verify-build-paths.mjs',

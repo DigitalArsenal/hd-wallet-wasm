@@ -1,10 +1,10 @@
 # OpenSSL FIPS WebAssembly Build
 
-This directory contains the build infrastructure for compiling OpenSSL 3.0.9 with FIPS Provider to WebAssembly using Emscripten.
+This directory contains the build infrastructure for compiling OpenSSL 3.5.4 with FIPS Provider to WebAssembly using Emscripten.
 
 ## Overview
 
-OpenSSL 3.0.9 is specifically chosen because it has FIPS 140-3 validation (Certificate #4282). This allows the hd-wallet-wasm library to use FIPS-approved cryptographic algorithms when required.
+OpenSSL 3.5.4 (the 3.5 LTS line, as in DigitalArsenal/flatbuffers) is used because it implements FIPS 203 ML-KEM, FIPS 204 ML-DSA and FIPS 205 SLH-DSA natively. CMVP certificate #4282 covers OpenSSL 3.0.9, not 3.5.4, so this build is not a validated module.
 
 ## Quick Start
 
@@ -30,7 +30,7 @@ OpenSSL 3.0.9 is specifically chosen because it has FIPS 140-3 validation (Certi
 
 The `build.sh` script performs the following steps:
 
-1. **Download OpenSSL 3.0.9** from the official GitHub releases
+1. **Download OpenSSL 3.5.4** from the official GitHub releases
 2. **Configure** with Emscripten-compatible flags:
    - `no-asm` - Disable assembly (not compatible with WASM)
    - `no-threads` - Disable pthread (simplifies WASM)
@@ -95,7 +95,7 @@ openssl-fips/
 ├── build.sh          Build script
 ├── README.md         This file
 ├── build/            Build artifacts (created by build.sh)
-│   └── openssl-3.0.9/
+│   └── openssl-3.5.4/
 └── dist/             Output (created by build.sh)
     ├── lib/
     │   ├── libcrypto.a
@@ -106,11 +106,7 @@ openssl-fips/
 
 ## FIPS 140-3 Validation
 
-OpenSSL 3.0.9 FIPS Provider:
-- **Certificate Number**: #4282
-- **Validation Date**: 2023
-- **Security Level**: Level 1
-- **Algorithms**: See [NIST CMVP](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4282)
+This build is not a CMVP-validated module. Certificate #4282 (https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4282) covers the OpenSSL 3.0.9 FIPS provider; no validated OpenSSL 3.5 FIPS provider is used here.
 
 ## Troubleshooting
 

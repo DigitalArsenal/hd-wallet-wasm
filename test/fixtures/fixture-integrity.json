@@ -8,6 +8,16 @@
       "sha256": "7dbc959e1cb7f263ab0a203afde39911347a3e28f2142c32ba3815f2c657ce1f"
     },
     {
+      "path": "test/fixtures/pqc-fips-kat-v1.txt",
+      "bytes": 34553,
+      "sha256": "0adc1695b3ccde370239cf2eb686cd33b97aa4bde0149a60733265a656b86473"
+    },
+    {
+      "path": "test/fixtures/pqc-sdn-v2-vectors-v1.json",
+      "bytes": 8213,
+      "sha256": "258f8d8fb6cbff8a6bb0186bd53a88521b1dd173eaa0ed7ea1a6de737a1fe542"
+    },
+    {
       "path": "test/fixtures/sdn-operation-wire-v1.json",
       "bytes": 17512,
       "sha256": "f81924055c9b64d839c702257215c5a77861843388327deeddd5929c31e7cc46"

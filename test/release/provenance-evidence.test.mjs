@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {
   X509Certificate,
   createHash,
-  createPrivateKey,
   createPublicKey,
   sign as signData,
 } from 'node:crypto';
@@ -21,6 +20,7 @@ import {
   verifyPackageProvenanceEvidence as verifyPackageProvenanceEvidenceWithPolicy,
   verifyProvenanceEvidence as verifyProvenanceEvidenceWithPolicy,
 } from '../../scripts/verify-provenance-evidence.mjs';
+import { testP256PrivateKey } from './test-keys.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixturePath = join(here, 'fixtures', 'npm-audit-signatures.v11.16.0.json');
@@ -32,70 +32,35 @@ const clone = (value) => structuredClone(value);
 
 const PUBLISH_PREDICATE =
   'https://github.com/npm/attestation/tree/main/specs/publish/v0.1';
-const RELEASE_VERSION = '2.2.2';
+const RELEASE_VERSION = '2.3.0';
 const EXPECTED_REPOSITORY_ID = '1142529413';
 const EXPECTED_REPOSITORY_OWNER_ID = '29587475';
 const EXPECTED_REPOSITORY = 'https://github.com/DigitalArsenal/hd-wallet-wasm';
-const EXPECTED_REF = 'refs/tags/v2.2.2';
+const EXPECTED_REF = 'refs/tags/v2.3.0';
 const EXPECTED_WORKFLOW_IDENTITY =
-  'https://github.com/DigitalArsenal/hd-wallet-wasm/.github/workflows/npm-publish.yml@refs/tags/v2.2.2';
+  'https://github.com/DigitalArsenal/hd-wallet-wasm/.github/workflows/npm-publish.yml@refs/tags/v2.3.0';
 const EXPECTED_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
-// Deterministic test-only fixture keys. They protect no production identity or material.
-const PUBLISH_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgecpeZyPEcJu4OvGO
-XWUDxzSe3rworLMiSoJUkavc3IihRANCAAT6owBD8pkBRuzA2rRiCPrl4pDRYUaM
-fKsqQVTmeciNdlIV20e8EjGUfi/pJ0lGfaJ/D0omIKE6H5GrWi+QMxdh
------END PRIVATE KEY-----
-`;
-const REGISTRY_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQghtx+xEzeKPVMYTgC
-N5tKESurRY6blloe5GAEujIcDomhRANCAASaOMzVeu6ltfAvfJUD9hJshc6nfMIZ
-IayLpRpGds2I3VQYIv2EMNZB57BcmfBI1j7Kfa0dmBs3R/iMRMoO5Fmc
------END PRIVATE KEY-----
-`;
-const LOG_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPcnHS2MCf26r2HEs
-tmdtpI2Kwb+ir9r+BnUMmFfQEUKhRANCAATqc9WaNhUFLzedVJwPfwYhAlYmiJ5G
-/TG1/ObRho28TFOMkKw/8gF5WKRxJCSNCEbF7Jeb9lbPAkOsQXcTDpNE
------END PRIVATE KEY-----
-`;
-const FULCIO_ROOT_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgjtViI+81LWRyQ9rz
-9gKqWKER1H2Vb66d0bk+9sR442ehRANCAAQNguoLacNpgyzwGADbyyChUduaRsGs
-WoH05adz6IXTWoEa4sPSv6SIMw0GFDH0X2JcvaH8VPinA5jbnUNVI7Yr
------END PRIVATE KEY-----
-`;
-const FULCIO_INTERMEDIATE_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgu1qRtLNpalPu9w0X
-VXMubRWKQ9CKbr0rVkouN5cz7oKhRANCAAQ+qHW8niVKFwJ+navEky1BGcQ3DJQd
-U9fE9nDlGgDJ7UabPRp31DyYvMdos7iGblF1/tMEBL9VOiuFBTVNT/T6
------END PRIVATE KEY-----
-`;
-const FULCIO_LEAF_PRIVATE_KEY_PEM = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgvHbqDn4drOHTIyeN
-hBCjOt+J/MQXkmxDayg+MmRJ1IOhRANCAAT/XA341EnexKK8oRC93QuTRwiph10s
-Jy5cEvf3MCWq7awzAgLtnogcAR+huv+6/rWWOgLIoVhnuhcZQH7hMTl5
------END PRIVATE KEY-----
-`;
-const publishPrivateKey = createPrivateKey(PUBLISH_PRIVATE_KEY_PEM);
+// Deterministic test-only P-256 keys, built at runtime from fixed labels (see ./test-keys.mjs).
+// They protect no production identity or material.
+const publishPrivateKey = testP256PrivateKey('publish');
 const publishPublicKey = createPublicKey(publishPrivateKey);
 const publishPublicKeyPem = publishPublicKey.export({ type: 'spki', format: 'pem' }).toString();
 const publishPublicKeyDer = publishPublicKey.export({ type: 'spki', format: 'der' });
 const publishKeyId = `SHA256:${createHash('sha256').update(publishPublicKeyDer)
   .digest('base64').replace(/=+$/u, '')}`;
-const registryPrivateKey = createPrivateKey(REGISTRY_PRIVATE_KEY_PEM);
+const registryPrivateKey = testP256PrivateKey('registry');
 const registryPublicKey = createPublicKey(registryPrivateKey);
 const registryPublicKeyPem = registryPublicKey.export({ type: 'spki', format: 'pem' }).toString();
 const registryPublicKeyDer = registryPublicKey.export({ type: 'spki', format: 'der' });
 const registryKeyId = fixture.registryEvidence['hd-wallet-wasm'].registryKeys[0].keyid;
-const logPrivateKey = createPrivateKey(LOG_PRIVATE_KEY_PEM);
+const logPrivateKey = testP256PrivateKey('transparency-log');
 const logPublicKey = createPublicKey(logPrivateKey);
 const logPublicKeyPem = logPublicKey.export({ type: 'spki', format: 'pem' }).toString();
 const logPublicKeyDer = logPublicKey.export({ type: 'spki', format: 'der' });
 const logId = createHash('sha256').update(logPublicKeyDer).digest('base64');
-const fulcioRootPrivateKey = createPrivateKey(FULCIO_ROOT_PRIVATE_KEY_PEM);
-const fulcioIntermediatePrivateKey = createPrivateKey(FULCIO_INTERMEDIATE_PRIVATE_KEY_PEM);
-const fulcioLeafPrivateKey = createPrivateKey(FULCIO_LEAF_PRIVATE_KEY_PEM);
+const fulcioRootPrivateKey = testP256PrivateKey('fulcio-root');
+const fulcioIntermediatePrivateKey = testP256PrivateKey('fulcio-intermediate');
+const fulcioLeafPrivateKey = testP256PrivateKey('fulcio-leaf');
 
 const OID = Object.freeze({
   basicConstraints: '2.5.29.19',
@@ -318,7 +283,7 @@ function buildFulcioLeaf(overrides = {}) {
     ),
     tokenSubject: leafExtension(
       OID.tokenSubject,
-      derUtf8String('repo:DigitalArsenal/hd-wallet-wasm:ref:refs/tags/v2.2.2'),
+      derUtf8String('repo:DigitalArsenal/hd-wallet-wasm:ref:refs/tags/v2.3.0'),
     ),
     ...fieldOverrides,
   };
@@ -461,10 +426,10 @@ function buildPublishBundle({ integratedTime, name, sha512, statementMutator }) 
     predicate: {
       name,
       registry: 'https://registry.npmjs.org',
-      version: '2.2.2',
+      version: '2.3.0',
     },
     predicateType: PUBLISH_PREDICATE,
-    subject: [{ digest: { sha512 }, name: `pkg:npm/${name}@2.2.2` }],
+    subject: [{ digest: { sha512 }, name: `pkg:npm/${name}@2.3.0` }],
   };
   if (statementMutator) statementMutator(statement);
   const payloadType = 'application/vnd.in-toto+json';
@@ -595,8 +560,8 @@ const fixtureTrustPolicy = {
     repository: 'https://github.com/DigitalArsenal/hd-wallet-wasm',
     repositoryId: EXPECTED_REPOSITORY_ID,
     repositoryOwnerId: EXPECTED_REPOSITORY_OWNER_ID,
-    sourceTag: 'v2.2.2',
-    version: '2.2.2',
+    sourceTag: 'v2.3.0',
+    version: '2.3.0',
     workflow: '.github/workflows/npm-publish.yml',
   },
   schemaVersion: 1,
@@ -824,11 +789,11 @@ test('synthetic input mirrors the exact npm 11.16 keyed publish bundle shape', (
       'base64',
     ).toString('utf8'));
     assert.equal(statement._type, 'https://in-toto.io/Statement/v0.1');
-    assert.equal(statement.subject[0].name, `pkg:npm/${row.name}@2.2.2`);
+    assert.equal(statement.subject[0].name, `pkg:npm/${row.name}@2.3.0`);
     assert.deepEqual(statement.predicate, {
       name: row.name,
       registry: 'https://registry.npmjs.org',
-      version: '2.2.2',
+      version: '2.3.0',
     });
   }
 });
@@ -1036,10 +1001,10 @@ test('builds deterministic sanitized JCS evidence and revalidates it offline', (
     id: '9876543210',
   });
   assert.deepEqual(evidence.workflow, {
-    identity: 'https://github.com/DigitalArsenal/hd-wallet-wasm/.github/workflows/npm-publish.yml@refs/tags/v2.2.2',
+    identity: 'https://github.com/DigitalArsenal/hd-wallet-wasm/.github/workflows/npm-publish.yml@refs/tags/v2.3.0',
     name: 'npm-publish.yml',
     path: '.github/workflows/npm-publish.yml',
-    ref: 'refs/tags/v2.2.2',
+    ref: 'refs/tags/v2.3.0',
   });
   assert.deepEqual(evidence.packages.map(({ name }) => name), [
     'hd-wallet-ui', 'hd-wallet-wasm',
@@ -1050,7 +1015,7 @@ test('builds deterministic sanitized JCS evidence and revalidates it offline', (
       'attestations', 'integrity', 'name', 'provenance', 'registrySignatures',
       'run', 'subject', 'tarball', 'version',
     ]);
-    assert.equal(entry.version, '2.2.2');
+    assert.equal(entry.version, '2.3.0');
     assert.deepEqual(Object.keys(entry.tarball).sort(), ['sha512', 'url']);
     assert.match(entry.tarball.sha512, /^[0-9a-f]{128}$/u);
     assert.equal(entry.subject.digest.sha512, entry.tarball.sha512);
@@ -1113,7 +1078,7 @@ test('validates either exact package independently for idempotent same-run recov
   const complete = buildProvenanceEvidence(validInput());
   for (const packageName of ['hd-wallet-ui', 'hd-wallet-wasm']) {
     const input = validInput();
-    input.packageLock.packages[''].dependencies = { [packageName]: '2.2.2' };
+    input.packageLock.packages[''].dependencies = { [packageName]: '2.3.0' };
     if (packageName === 'hd-wallet-wasm') {
       delete input.packageLock.packages['node_modules/hd-wallet-ui'];
     }
@@ -1210,7 +1175,7 @@ test('accepts one deduplicated public key for production npm signature and attes
       keyid: publishKeyId,
       sig: signData(
         'sha256',
-        Buffer.from(`${row.name}@2.2.2:${registry.dist.integrity}`, 'utf8'),
+        Buffer.from(`${row.name}@2.3.0:${registry.dist.integrity}`, 'utf8'),
         publishPrivateKey,
       ).toString('base64'),
     }];
@@ -1233,7 +1198,7 @@ test('rejects validly re-signed npm publish statements with wrong exact bindings
     ['predicate type', /publish predicate type/iu,
       (statement) => { statement.predicateType = 'https://example.invalid/publish'; }],
     ['subject name', /publish subject name/iu,
-      (statement) => { statement.subject[0].name = 'pkg:npm/not-the-wallet@2.2.2'; }],
+      (statement) => { statement.subject[0].name = 'pkg:npm/not-the-wallet@2.3.0'; }],
     ['subject digest', /publish subject digest/iu,
       (statement) => { statement.subject[0].digest.sha512 = '0'.repeat(128); }],
     ['package name', /publish package name/iu,

@@ -30,7 +30,7 @@ emcmake cmake "$PROJECT_DIR" \
     -DHD_WALLET_WASI_PURE=ON
 
 # Build the WASI target
-cmake --build . --target hd_wallet_wasm_wasi -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+cmake --build . --target hd_wallet_wasm_wasi -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 
 echo ""
 echo "=== Build complete ==="

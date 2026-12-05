@@ -56,9 +56,9 @@
     "version": "4.0.0"
   },
   "openssl": {
-    "sourceArchive": "openssl-3.0.9.tar.gz",
-    "sourceSha256": "eb1ab04781474360f77c318ab89d8c5a03abc38e63d65a603cabbf1b00a1dc90",
-    "version": "3.0.9"
+    "sourceArchive": "openssl-3.5.4.tar.gz",
+    "sourceSha256": "967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99",
+    "version": "3.5.4"
   },
   "cryptopp": {
     "commit": "843d74c7c97f9e19a615b8ff3c0ca06599ca501b",

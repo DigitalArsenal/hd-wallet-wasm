@@ -127,9 +127,9 @@ const FROZEN_TOOLCHAIN = Object.freeze({
     version: '4.0.0',
   },
   openssl: {
-    sourceArchive: 'openssl-3.0.9.tar.gz',
-    sourceSha256: 'eb1ab04781474360f77c318ab89d8c5a03abc38e63d65a603cabbf1b00a1dc90',
-    version: '3.0.9',
+    sourceArchive: 'openssl-3.5.4.tar.gz',
+    sourceSha256: '967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99',
+    version: '3.5.4',
   },
   cryptopp: {
     commit: '843d74c7c97f9e19a615b8ff3c0ca06599ca501b',
@@ -468,9 +468,9 @@ export function validateWorkflowArtifactReport(report, expected) {
 export function validateOpenSslBuildScript(script) {
   if (typeof script !== 'string') fail('OpenSSL build script must be text');
   if (!script.includes(
-    "OPENSSL_SHA256='eb1ab04781474360f77c318ab89d8c5a03abc38e63d65a603cabbf1b00a1dc90'",
+    "OPENSSL_SHA256='967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99'",
   )) fail('OpenSSL SHA-256 is not frozen');
-  if (!script.includes("OPENSSL_INSTALL_PREFIX='/hd-wallet-build/openssl-3.0.9'")
+  if (!script.includes("OPENSSL_INSTALL_PREFIX='/hd-wallet-build/openssl-3.5.4'")
       || !script.includes('--prefix="${OPENSSL_INSTALL_PREFIX}"')
       || !script.includes('--openssldir="${OPENSSL_OPENSSLDIR}"')) {
     fail('OpenSSL build does not use the deterministic prefix');
@@ -523,7 +523,7 @@ export function validateCiLocalScript(script) {
     'npm run test:relay',
     'npm run test:browser',
     'npm run test:packed',
-    'npm run verify:release -- --version 2.2.2 --source-ref HEAD --skip-tag',
+    'npm run verify:release -- --version 2.3.0 --source-ref HEAD --skip-tag',
     'git diff --exit-code',
   ];
   let prior = -1;
@@ -691,7 +691,7 @@ export function validatePublishWorkflow(yaml) {
     '--workflow-artifact-attestation',
   ]) if (!yaml.includes(text)) fail(`publish workflow is missing ${text}`);
   const exactSubjects = `subject-path: |
-            \${{ runner.temp }}/sdn-wallet-artifacts/origin-service/sdn-wallet-origin-2.2.2-node24-linux-x64.tar.gz
+            \${{ runner.temp }}/sdn-wallet-artifacts/origin-service/sdn-wallet-origin-2.3.0-node24-linux-x64.tar.gz
             \${{ runner.temp }}/sdn-wallet-artifacts/wallet-release-report/release-report.v1.json`;
   if (!yaml.includes(exactSubjects)
       || (yaml.match(/actions\/attest@/gu) ?? []).length !== 1) {
@@ -762,6 +762,57 @@ async function collectVersionContract(packedCorePackage, packedUiPackage) {
   };
 }
 
+function isReachableViaCommitObjects(targetCommit, sourceRef) {
+  const start = runGit(['rev-parse', `${sourceRef}^{commit}`]);
+  const visited = new Set([start]);
+  let frontier = [start];
+  const leaves = [];
+  while (frontier.length > 0) {
+    if (visited.has(targetCommit)) return { reachable: true, visited: visited.size, leaves };
+    const output = execFileSync('git', ['cat-file', '--batch'], {
+      cwd: repositoryDirectory,
+      input: `${frontier.join('\n')}\n`,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const nextFrontier = [];
+    let offset = 0;
+    while (offset < output.length) {
+      const nl = output.indexOf(0x0a, offset);
+      if (nl < 0) break;
+      const header = output.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      const parts = header.split(' ');
+      if (parts.length === 2 && parts[1] === 'missing') continue;
+      if (parts.length !== 3) fail(`unexpected git cat-file header: ${header}`);
+      const [oid, type, sizeText] = parts;
+      const size = Number.parseInt(sizeText, 10);
+      if (!Number.isSafeInteger(size) || size < 0) fail(`invalid git object size: ${header}`);
+      const body = output.subarray(offset, offset + size).toString('utf8');
+      offset += size + 1; // trailing LF after object payload
+      if (type !== 'commit') continue;
+      let parentCount = 0;
+      for (const line of body.split('\n')) {
+        if (line === '') break;
+        if (line.startsWith('parent ')) {
+          const parent = line.slice(7).trim();
+          if (HEX_40.test(parent)) {
+            parentCount += 1;
+            if (parent === targetCommit) return { reachable: true, visited: visited.size + 1, leaves };
+            if (!visited.has(parent)) {
+              visited.add(parent);
+              nextFrontier.push(parent);
+            }
+          }
+        }
+      }
+      if (parentCount === 0 && leaves.length < 4) leaves.push(oid);
+    }
+    frontier = nextFrontier;
+  }
+  return { reachable: visited.has(targetCommit), visited: visited.size, leaves };
+}
+
 async function assertLineage(sourceRef) {
   const lineage = await readJson(join(repositoryDirectory, 'release/lineage.v1.json'));
   if (lineage.schemaVersion !== 1) fail('release lineage schema is invalid');
@@ -778,8 +829,29 @@ async function assertLineage(sourceRef) {
         cwd: repositoryDirectory,
         stdio: 'pipe',
       });
-    } catch {
-      fail(`required lineage ancestor is absent: ${commit}`);
+    } catch (error) {
+      // Walk raw commit objects via `git cat-file --batch` directly so Git's
+      // commit-graph / revision-walker shortcuts cannot truncate traversal at
+      // signed merge commits (observed under Git 2.56.1 on Ubuntu 24.04).
+      let walk;
+      let walkDetail = '';
+      try {
+        walk = isReachableViaCommitObjects(commit, sourceRef);
+        walkDetail = `dag-visited=${walk.visited}${walk.leaves.length ? ` leaves=${walk.leaves.join(',')}` : ''}`;
+      } catch (walkError) {
+        walk = { reachable: false };
+        walkDetail = `dag-error=${String(walkError?.message ?? walkError).slice(0, 200)}`;
+      }
+      if (!walk.reachable) {
+        const stderr = String(error?.stderr ?? '').trim().slice(0, 400);
+        let headSha = 'unknown';
+        try {
+          headSha = runGit(['rev-parse', sourceRef]);
+        } catch {}
+        fail(`required lineage ancestor is absent: ${commit}`
+          + ` (head=${headSha}; git merge-base exit ${error?.status ?? 'unknown'}`
+          + `${stderr ? `: ${stderr}` : ''}; ${walkDetail})`);
+      }
     }
   }
 }

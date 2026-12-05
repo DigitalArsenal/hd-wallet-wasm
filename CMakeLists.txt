@@ -31,8 +31,8 @@ cmake_minimum_required(VERSION 3.16...3.28)
 
 # Version
 set(HD_WALLET_VERSION_MAJOR 2)
-set(HD_WALLET_VERSION_MINOR 2)
-set(HD_WALLET_VERSION_PATCH 2)
+set(HD_WALLET_VERSION_MINOR 3)
+set(HD_WALLET_VERSION_PATCH 0)
 
 project(HDWalletWasm
   VERSION ${HD_WALLET_VERSION_MAJOR}.${HD_WALLET_VERSION_MINOR}.${HD_WALLET_VERSION_PATCH}
@@ -134,14 +134,31 @@ if(HD_WALLET_USE_OPENSSL)
       set(HD_WALLET_USE_OPENSSL OFF)
     endif()
   else()
-    # For native builds, use system OpenSSL
-    find_package(OpenSSL 3.0)
-    if(OpenSSL_FOUND)
-      message(STATUS "Using system OpenSSL ${OPENSSL_VERSION}")
+    # Native builds need OpenSSL 3.5+ (FIPS 203 ML-KEM, FIPS 204 ML-DSA,
+    # FIPS 205 SLH-DSA). Prefer the verified 3.5.4 build from
+    # openssl-fips/build.sh; distribution packages are often 3.0.
+    set(OPENSSL_NATIVE_DIR "${CMAKE_SOURCE_DIR}/openssl-fips/dist-native")
+    if(EXISTS "${OPENSSL_NATIVE_DIR}/lib/libcrypto.a")
+      find_package(Threads REQUIRED)
+      add_library(OpenSSL::Crypto STATIC IMPORTED)
+      set_target_properties(OpenSSL::Crypto PROPERTIES
+        IMPORTED_LOCATION "${OPENSSL_NATIVE_DIR}/lib/libcrypto.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${OPENSSL_NATIVE_DIR}/include"
+        INTERFACE_LINK_LIBRARIES Threads::Threads
+      )
+      set(OpenSSL_FOUND TRUE)
+      message(STATUS "Using verified OpenSSL 3.5.4 from ${OPENSSL_NATIVE_DIR}")
       add_definitions(-DHD_WALLET_USE_OPENSSL=1)
     else()
-      message(WARNING "OpenSSL 3.0+ not found. Falling back to Crypto++ only.")
-      set(HD_WALLET_USE_OPENSSL OFF)
+      find_package(OpenSSL 3.5)
+      if(OpenSSL_FOUND)
+        message(STATUS "Using system OpenSSL ${OPENSSL_VERSION}")
+        add_definitions(-DHD_WALLET_USE_OPENSSL=1)
+      else()
+        message(FATAL_ERROR "OpenSSL 3.5+ not found. Run openssl-fips/build.sh "
+                            "(builds openssl-fips/dist-native) or configure with "
+                            "-DHD_WALLET_USE_OPENSSL=OFF.")
+      endif()
     endif()
   endif()
 endif()
@@ -159,6 +176,7 @@ set(HD_WALLET_HEADERS
   include/hd_wallet/secure_memory.h
   include/hd_wallet/password_profile.h
   include/hd_wallet/sdn_identity.h
+  include/hd_wallet/pqc.h
   # BIP Standards
   include/hd_wallet/bip39.h
   include/hd_wallet/bip32.h
@@ -275,7 +293,7 @@ if(NOT EMSCRIPTEN)
 
   # OpenSSL backend for native builds
   if(HD_WALLET_USE_OPENSSL AND OpenSSL_FOUND)
-    target_sources(hd_wallet PRIVATE src/crypto_openssl.c)
+    target_sources(hd_wallet PRIVATE src/crypto_openssl.c src/pqc.cpp)
     target_link_libraries(hd_wallet PUBLIC OpenSSL::Crypto)
   endif()
 
@@ -360,7 +378,7 @@ if(HD_WALLET_BUILD_WASM OR EMSCRIPTEN)
 
     # Add OpenSSL wrapper when enabled
     if(HD_WALLET_USE_OPENSSL)
-      list(APPEND HD_WALLET_WASM_SOURCES src/crypto_openssl.c)
+      list(APPEND HD_WALLET_WASM_SOURCES src/crypto_openssl.c src/pqc.cpp)
     endif()
 
     # ==========================================================================
@@ -639,6 +657,25 @@ if(HD_WALLET_BUILD_WASM OR EMSCRIPTEN)
         "_hd_openssl_cleanup"
         "_hd_openssl_is_fips"
       )
+      # Post-quantum primitives (pqc.cpp, OpenSSL 3.5)
+      list(APPEND WASM_EXPORTED_FUNCTIONS
+        "_hd_pq_mlkem_keygen"
+        "_hd_pq_mlkem_encaps"
+        "_hd_pq_mlkem_decaps"
+        "_hd_pq_hybrid_keygen"
+        "_hd_pq_hybrid_encaps"
+        "_hd_pq_hybrid_decaps"
+        "_hd_pq_ecies_encrypt"
+        "_hd_pq_ecies_decrypt"
+        "_hd_pq_mldsa_keygen"
+        "_hd_pq_mldsa_sign"
+        "_hd_pq_mldsa_verify"
+        "_hd_pq_slhdsa_keygen"
+        "_hd_pq_slhdsa_sign"
+        "_hd_pq_slhdsa_verify"
+        "_hd_pq_sdn_v2_derive_seed"
+        "_hd_pq_sdn_v2_public_identity"
+      )
     endif()
     string(JOIN "," EXPORTED_FUNCS_STR ${WASM_EXPORTED_FUNCTIONS})
 
@@ -798,7 +835,7 @@ if(HD_WALLET_BUILD_WASM OR EMSCRIPTEN)
 
     # Add OpenSSL wrapper to WASI when FIPS enabled
     if(HD_WALLET_USE_OPENSSL)
-      list(APPEND HD_WALLET_WASI_SOURCES src/crypto_openssl.c)
+      list(APPEND HD_WALLET_WASI_SOURCES src/crypto_openssl.c src/pqc.cpp)
     endif()
 
     # WASI exports: core + coin + tx support (no aligned, keyring, key_manager, hw)
@@ -1013,6 +1050,26 @@ if(HD_WALLET_BUILD_WASM OR EMSCRIPTEN)
       "_hd_encode_base32lower"
       "_hd_encode_base36lower"
     )
+    if(HD_WALLET_USE_OPENSSL)
+      list(APPEND WASI_EXPORTED_FUNCTIONS
+        "_hd_pq_mlkem_keygen"
+        "_hd_pq_mlkem_encaps"
+        "_hd_pq_mlkem_decaps"
+        "_hd_pq_hybrid_keygen"
+        "_hd_pq_hybrid_encaps"
+        "_hd_pq_hybrid_decaps"
+        "_hd_pq_ecies_encrypt"
+        "_hd_pq_ecies_decrypt"
+        "_hd_pq_mldsa_keygen"
+        "_hd_pq_mldsa_sign"
+        "_hd_pq_mldsa_verify"
+        "_hd_pq_slhdsa_keygen"
+        "_hd_pq_slhdsa_sign"
+        "_hd_pq_slhdsa_verify"
+        "_hd_pq_sdn_v2_derive_seed"
+        "_hd_pq_sdn_v2_public_identity"
+      )
+    endif()
     string(JOIN "," WASI_EXPORTED_FUNCS_STR ${WASI_EXPORTED_FUNCTIONS})
 
     add_executable(hd_wallet_wasm_wasi ${HD_WALLET_WASI_SOURCES})
@@ -1338,6 +1395,14 @@ if(HD_WALLET_BUILD_TESTS AND NOT EMSCRIPTEN)
   )
 
   add_test(NAME hd_wallet_tests COMMAND hd_wallet_tests)
+
+  if(HD_WALLET_USE_OPENSSL)
+    add_executable(test_pqc test/test_pqc.cpp)
+    target_link_libraries(test_pqc PRIVATE hd_wallet)
+    target_compile_features(test_pqc PRIVATE cxx_std_20)
+    add_test(NAME test_pqc
+      COMMAND test_pqc "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/pqc-fips-kat-v1.txt")
+  endif()
 
   add_executable(test_password_profile
     test/test_main.cpp

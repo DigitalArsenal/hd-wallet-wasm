@@ -1,5 +1,54 @@
 # Changelog
 
+## 2.3.0 (2026-12-04)
+
+### Post-quantum primitives on OpenSSL 3.5.4 and the sdn-pq-hd-purpose-v2 identity
+
+DigitalArsenal/spacedatanetwork-stack#1626 (epic #1623).
+
+- OpenSSL 3.0.9 -> 3.5.4 (the 3.5 LTS line, as in DigitalArsenal/flatbuffers;
+  archive SHA-256 `967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99`).
+  `openssl-fips/build.sh` builds the browser/WASI library as before and now also
+  a native library from the same verified archive (`openssl-fips/dist-native`);
+  native CMake builds use it, or a system OpenSSL 3.5+, and fail without one.
+  CMVP certificate #4282 covers OpenSSL 3.0.9, not 3.5.4: this build is not a
+  validated module.
+- New C++ (`include/hd_wallet/pqc.h`), C ABI (`hd_pq_*`, in the browser and the
+  WASI module) and JS (`wallet.pqc`) APIs:
+  - FIPS 203 ML-KEM-768 and ML-KEM-1024: keygen from the 64-byte `d || z` seed,
+    encapsulation, decapsulation.
+  - Hybrid X25519 + ML-KEM-768 with the X-Wing combiner of Go 1.26
+    `crypto/hpke.MLKEM768X25519()`:
+    `SHA3-256(ss_MLKEM || ss_X25519 || ct_X25519 || pk_X25519 || "\.//^\")`
+    (label bytes `5c 2e 2f 2f 5e 5c`).
+    SDS v1.318.0 wire order: public key `X25519 (32) || ML-KEM-768 (1184)`
+    (1216 B), seed `X25519 sk (32) || d || z (64)` (96 B), ciphertext
+    `X25519 ephemeral (32) || ML-KEM-768 (1088)` (1120 B). Go orders the key and
+    ciphertext ML-KEM first; the shared secret is byte-identical.
+  - ECIES-PQ: hybrid KEM, HKDF-SHA256 or HKDF-SHA384 (salt `sdn-ecies-pq-v2`),
+    AES-256-GCM; envelope `hybrid ct || nonce (12) || ciphertext || tag (16)`.
+  - FIPS 204 pure ML-DSA-65 and ML-DSA-87 from the 32-byte `xi` seed, empty
+    context string, hedged by default (rnd from the wallet's entropy source,
+    WasiBridge under WASI) or deterministic.
+  - FIPS 205 SLH-DSA-SHA2-256s from the 96-byte seed.
+  - `sdn-pq-hd-purpose-v2`: `HKDF-SHA512(master seed, "sdn-pq-hd-v2",
+    "account/{a}/purpose/{P}/alg/{alg}/index/0")`; P=0 ML-DSA-65
+    authentication (32 B), P=1 X25519+ML-KEM-768 encryption (96 B), P=2
+    ML-DSA-65 publication / licensing (32 B).
+- The classical wallet (BIP-32/39/44, Bitcoin, Ethereum, Solana, Polkadot,
+  Cosmos) and the existing registered SDN operations are unchanged.
+- Verification: `wasm/test/pqc.e2e.mjs` runs FIPS 203/204/205 known answers
+  (`test/fixtures/pqc-fips-kat-v1.txt`, copied from the OpenSSL 3.5.4 archive)
+  and the frozen `sdn-pq-hd-purpose-v2` vectors
+  (`test/fixtures/pqc-sdn-v2-vectors-v1.json`) in native C++, browser WASM and
+  WASI, and checks the ML-KEM-768 public key and the X-Wing shared secret
+  byte-for-byte against Go 1.26 `crypto/mlkem` and `crypto/hpke`. The native
+  `test_pqc` runs under ctest.
+- WASM sizes (emsdk 3.1.51, Release), 2.2.2 -> 2.3.0: browser `hd-wallet.wasm`
+  2,740,423 -> 3,052,229 B (+311,806, +11.4 %); `hd-wallet-wasi.wasm`
+  1,904,359 -> 2,191,186 B (+286,827, +15.1 %); single-file `hd-wallet.js`
+  3,796,230 -> 4,215,884 B (+419,654, +11.1 %).
+
 ## 2.2.2 (2026-10-18)
 
 ### Each documentation client is bound to its own origin

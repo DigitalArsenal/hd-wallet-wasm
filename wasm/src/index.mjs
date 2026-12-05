@@ -9,7 +9,7 @@
  * - Transaction building and signing
  *
  * @module hd-wallet-wasm
- * @version 2.2.2
+ * @version 2.3.0
  */
 
 // Import aligned API for batch operations
@@ -1354,7 +1354,7 @@ export async function computeWasmHash(wasmBytes) {
  * that one instance (each copy keeps its own JS wrapper over it). A different
  * version never shares: its exports may differ.
  */
-const PACKAGE_VERSION = '2.2.2';
+const PACKAGE_VERSION = '2.3.0';
 const REALM_INSTANCES = Symbol.for('hd-wallet-wasm/realm-instances');
 
 function realmInstances() {
@@ -2272,6 +2272,290 @@ function createModule(wasm) {
       }
     }
   };
+
+  // ==========================================================================
+  // Post-quantum primitives (FIPS 203 / 204 / 205 on OpenSSL 3.5) and the
+  // sdn-pq-hd-purpose-v2 identity derivation
+  // ==========================================================================
+
+  const PQ = Object.freeze({
+    mlKemSeed: 64,
+    mlKemPublicKey: Object.freeze({ 768: 1184, 1024: 1568 }),
+    mlKemCiphertext: Object.freeze({ 768: 1088, 1024: 1568 }),
+    sharedSecret: 32,
+    hybridSeed: 96,
+    hybridPublicKey: 1216,
+    hybridCiphertext: 1120,
+    hybridEncapsRandom: 64,
+    eciesOverhead: 1120 + 12 + 16,
+    mlDsaSeed: 32,
+    mlDsaPublicKey: Object.freeze({ 65: 1952, 87: 2592 }),
+    mlDsaSignature: Object.freeze({ 65: 3309, 87: 4627 }),
+    slhDsaSeed: 96,
+    slhDsaPublicKey: 64,
+    slhDsaSignature: 29792,
+  });
+
+  function pqLevel(level, table, name) {
+    if (!Object.hasOwn(table, level)) {
+      throw new HDWalletError(ErrorCode.INVALID_ARGUMENT, `Unsupported ${name} level: ${level}`);
+    }
+    return level;
+  }
+
+  function pqKdfBits(kdf) {
+    if (kdf === undefined || kdf === 'hkdf-sha256') return 256;
+    if (kdf === 'hkdf-sha384') return 384;
+    throw new HDWalletError(ErrorCode.INVALID_ARGUMENT, `Unsupported ECIES-PQ KDF: ${kdf}`);
+  }
+
+  /**
+   * Run one PQ export. Inputs are copied in (secret ones wiped after), outputs
+   * are allocated, read when the call succeeded, and always wiped and freed.
+   * @param {Array<{data: Uint8Array|null, secret?: boolean}>} inputs
+   * @param {number[]} outputs - output capacities
+   * @param {(ptrs: {in: Array<{ptr:number,len:number}>, out: number[]}) => number} invoke
+   * @param {(result: number) => number[]} lengths - output lengths to read
+   */
+  function pqCall(inputs, outputs, invoke, lengths) {
+    const ins = [];
+    const outs = [];
+    try {
+      for (const input of inputs) {
+        ins.push(input.data === null ? { ptr: 0, len: 0 } : allocAndCopy(wasm, input.data));
+      }
+      for (const size of outputs) {
+        const ptr = wasm._hd_alloc(size);
+        if (!ptr) throw new HDWalletError(ErrorCode.OUT_OF_MEMORY);
+        outs.push(ptr);
+      }
+      const result = invoke({ in: ins, out: outs });
+      const want = lengths(result);
+      return outs.map((ptr, i) => readBytes(wasm, ptr, want[i]));
+    } finally {
+      ins.forEach(({ ptr, len }, i) => {
+        if (!ptr) return;
+        if (inputs[i].secret) wasm._hd_secure_wipe(ptr, len);
+        wasm._hd_dealloc(ptr);
+      });
+      outs.forEach((ptr, i) => {
+        wasm._hd_secure_wipe(ptr, outputs[i]);
+        wasm._hd_dealloc(ptr);
+      });
+    }
+  }
+
+  const pqc = Object.freeze({
+    sizes: PQ,
+
+    /** FIPS 203 ML-KEM-768 / ML-KEM-1024 (64-byte d || z seeds). */
+    mlKem: Object.freeze({
+      keygen(level, seed) {
+        pqLevel(level, PQ.mlKemPublicKey, 'ML-KEM');
+        V.bytesOfLength(seed, PQ.mlKemSeed, 'seed');
+        const pkLen = PQ.mlKemPublicKey[level];
+        return pqCall([{ data: seed, secret: true }], [pkLen],
+          (p) => wasm._hd_pq_mlkem_keygen(level, p.in[0].ptr, p.out[0], pkLen),
+          (r) => [checkLength(r, pkLen)])[0];
+      },
+      /** m (32 bytes) is optional; when given, encapsulation is deterministic (KATs). */
+      encapsulate(level, publicKey, m = null) {
+        pqLevel(level, PQ.mlKemPublicKey, 'ML-KEM');
+        V.bytesOfLength(publicKey, PQ.mlKemPublicKey[level], 'publicKey');
+        if (m !== null) V.bytesOfLength(m, 32, 'm');
+        const ctLen = PQ.mlKemCiphertext[level];
+        const [ciphertext, sharedSecret] = pqCall(
+          [{ data: publicKey }, { data: m, secret: true }], [ctLen, PQ.sharedSecret],
+          (p) => wasm._hd_pq_mlkem_encaps(level, p.in[0].ptr, p.in[0].len, p.in[1].ptr,
+            p.out[0], ctLen, p.out[1]),
+          (r) => [checkLength(r, ctLen), PQ.sharedSecret]);
+        return { ciphertext, sharedSecret };
+      },
+      decapsulate(level, seed, ciphertext) {
+        pqLevel(level, PQ.mlKemPublicKey, 'ML-KEM');
+        V.bytesOfLength(seed, PQ.mlKemSeed, 'seed');
+        V.bytesOfLength(ciphertext, PQ.mlKemCiphertext[level], 'ciphertext');
+        return pqCall([{ data: seed, secret: true }, { data: ciphertext }], [PQ.sharedSecret],
+          (p) => wasm._hd_pq_mlkem_decaps(level, p.in[0].ptr, p.in[1].ptr, p.in[1].len, p.out[0]),
+          (r) => [checkLength(r, PQ.sharedSecret)])[0];
+      },
+    }),
+
+    /**
+     * Hybrid X25519 + ML-KEM-768 with the X-Wing combiner of Go 1.26
+     * crypto/hpke.MLKEM768X25519(). SDS wire order: X25519 first.
+     */
+    hybrid: Object.freeze({
+      keygen(seed) {
+        V.bytesOfLength(seed, PQ.hybridSeed, 'seed');
+        return pqCall([{ data: seed, secret: true }], [PQ.hybridPublicKey],
+          (p) => wasm._hd_pq_hybrid_keygen(p.in[0].ptr, p.out[0], PQ.hybridPublicKey),
+          (r) => [checkLength(r, PQ.hybridPublicKey)])[0];
+      },
+      /** eseed (64 bytes: ML-KEM m || X25519 ephemeral key) is optional, for vectors. */
+      encapsulate(publicKey, eseed = null) {
+        V.bytesOfLength(publicKey, PQ.hybridPublicKey, 'publicKey');
+        if (eseed !== null) V.bytesOfLength(eseed, PQ.hybridEncapsRandom, 'eseed');
+        const [ciphertext, sharedSecret] = pqCall(
+          [{ data: publicKey }, { data: eseed, secret: true }],
+          [PQ.hybridCiphertext, PQ.sharedSecret],
+          (p) => wasm._hd_pq_hybrid_encaps(p.in[0].ptr, p.in[0].len, p.in[1].ptr, p.out[0],
+            PQ.hybridCiphertext, p.out[1]),
+          (r) => [checkLength(r, PQ.hybridCiphertext), PQ.sharedSecret]);
+        return { ciphertext, sharedSecret };
+      },
+      decapsulate(seed, ciphertext) {
+        V.bytesOfLength(seed, PQ.hybridSeed, 'seed');
+        V.bytesOfLength(ciphertext, PQ.hybridCiphertext, 'ciphertext');
+        return pqCall([{ data: seed, secret: true }, { data: ciphertext }], [PQ.sharedSecret],
+          (p) => wasm._hd_pq_hybrid_decaps(p.in[0].ptr, p.in[1].ptr, p.in[1].len, p.out[0]),
+          (r) => [checkLength(r, PQ.sharedSecret)])[0];
+      },
+    }),
+
+    /**
+     * ECIES-PQ: hybrid KEM, HKDF-SHA256 or HKDF-SHA384, AES-256-GCM.
+     * Envelope: hybrid ciphertext (1120) || nonce (12) || ciphertext || tag (16).
+     */
+    eciesPq: Object.freeze({
+      encrypt(publicKey, plaintext, { aad = new Uint8Array(0), kdf } = {}) {
+        V.bytesOfLength(publicKey, PQ.hybridPublicKey, 'publicKey');
+        V.bytes(plaintext, 'plaintext');
+        V.bytes(aad, 'aad');
+        const bits = pqKdfBits(kdf);
+        const size = plaintext.byteLength + PQ.eciesOverhead;
+        return pqCall(
+          [{ data: publicKey }, { data: aad }, { data: plaintext, secret: true }], [size],
+          (p) => wasm._hd_pq_ecies_encrypt(p.in[0].ptr, p.in[0].len, bits, p.in[1].ptr,
+            p.in[1].len, p.in[2].ptr, p.in[2].len, p.out[0], size),
+          (r) => [checkLength(r, size)])[0];
+      },
+      decrypt(seed, envelope, { aad = new Uint8Array(0), kdf } = {}) {
+        V.bytesOfLength(seed, PQ.hybridSeed, 'seed');
+        V.bytes(envelope, 'envelope');
+        V.bytes(aad, 'aad');
+        const bits = pqKdfBits(kdf);
+        if (envelope.byteLength < PQ.eciesOverhead) {
+          throw new HDWalletError(ErrorCode.INVALID_ARGUMENT, 'ECIES-PQ envelope is too short');
+        }
+        const size = envelope.byteLength - PQ.eciesOverhead;
+        return pqCall(
+          [{ data: seed, secret: true }, { data: aad }, { data: envelope }], [Math.max(size, 1)],
+          (p) => wasm._hd_pq_ecies_decrypt(p.in[0].ptr, bits, p.in[1].ptr, p.in[1].len,
+            p.in[2].ptr, p.in[2].len, p.out[0], Math.max(size, 1)),
+          (r) => [checkLength(r, size)])[0];
+      },
+    }),
+
+    /** FIPS 204 pure ML-DSA-65 / ML-DSA-87, empty context string, 32-byte xi seeds. */
+    mlDsa: Object.freeze({
+      keygen(level, seed) {
+        pqLevel(level, PQ.mlDsaPublicKey, 'ML-DSA');
+        V.bytesOfLength(seed, PQ.mlDsaSeed, 'seed');
+        const pkLen = PQ.mlDsaPublicKey[level];
+        return pqCall([{ data: seed, secret: true }], [pkLen],
+          (p) => wasm._hd_pq_mldsa_keygen(level, p.in[0].ptr, p.out[0], pkLen),
+          (r) => [checkLength(r, pkLen)])[0];
+      },
+      /** Hedged by default; { deterministic: true } uses rnd = 0^32. */
+      sign(level, seed, message, { deterministic = false } = {}) {
+        pqLevel(level, PQ.mlDsaSignature, 'ML-DSA');
+        V.bytesOfLength(seed, PQ.mlDsaSeed, 'seed');
+        V.bytes(message, 'message');
+        const sigLen = PQ.mlDsaSignature[level];
+        return pqCall([{ data: seed, secret: true }, { data: message }], [sigLen],
+          (p) => wasm._hd_pq_mldsa_sign(level, p.in[0].ptr, p.in[1].ptr, p.in[1].len,
+            deterministic ? 1 : 0, p.out[0], sigLen),
+          (r) => [checkLength(r, sigLen)])[0];
+      },
+      verify(level, publicKey, message, signature) {
+        pqLevel(level, PQ.mlDsaPublicKey, 'ML-DSA');
+        V.bytes(publicKey, 'publicKey');
+        V.bytes(message, 'message');
+        V.bytes(signature, 'signature');
+        if (publicKey.byteLength !== PQ.mlDsaPublicKey[level]
+          || signature.byteLength !== PQ.mlDsaSignature[level]) return false;
+        let valid = 0;
+        pqCall([{ data: publicKey }, { data: message }, { data: signature }], [],
+          (p) => (valid = wasm._hd_pq_mldsa_verify(level, p.in[0].ptr, p.in[0].len,
+            p.in[1].ptr, p.in[1].len, p.in[2].ptr, p.in[2].len)),
+          () => []);
+        return valid === 1;
+      },
+    }),
+
+    /** FIPS 205 SLH-DSA-SHA2-256s (96-byte SK.seed || SK.prf || PK.seed). */
+    slhDsa: Object.freeze({
+      keygen(seed) {
+        V.bytesOfLength(seed, PQ.slhDsaSeed, 'seed');
+        return pqCall([{ data: seed, secret: true }], [PQ.slhDsaPublicKey],
+          (p) => wasm._hd_pq_slhdsa_keygen(p.in[0].ptr, p.out[0], PQ.slhDsaPublicKey),
+          (r) => [checkLength(r, PQ.slhDsaPublicKey)])[0];
+      },
+      sign(seed, message, { deterministic = false } = {}) {
+        V.bytesOfLength(seed, PQ.slhDsaSeed, 'seed');
+        V.bytes(message, 'message');
+        return pqCall([{ data: seed, secret: true }, { data: message }], [PQ.slhDsaSignature],
+          (p) => wasm._hd_pq_slhdsa_sign(p.in[0].ptr, p.in[1].ptr, p.in[1].len,
+            deterministic ? 1 : 0, p.out[0], PQ.slhDsaSignature),
+          (r) => [checkLength(r, PQ.slhDsaSignature)])[0];
+      },
+      verify(publicKey, message, signature) {
+        V.bytes(publicKey, 'publicKey');
+        V.bytes(message, 'message');
+        V.bytes(signature, 'signature');
+        if (publicKey.byteLength !== PQ.slhDsaPublicKey
+          || signature.byteLength !== PQ.slhDsaSignature) return false;
+        let valid = 0;
+        pqCall([{ data: publicKey }, { data: message }, { data: signature }], [],
+          (p) => (valid = wasm._hd_pq_slhdsa_verify(p.in[0].ptr, p.in[0].len, p.in[1].ptr,
+            p.in[1].len, p.in[2].ptr, p.in[2].len)),
+          () => []);
+        return valid === 1;
+      },
+    }),
+
+    /**
+     * sdn-pq-hd-purpose-v2: HKDF-SHA512(master seed, "sdn-pq-hd-v2",
+     * "account/{a}/purpose/{P}/alg/{alg}/index/0"). Purposes: 0 ML-DSA-65
+     * authentication, 1 X25519+ML-KEM-768 encryption, 2 ML-DSA-65 publication.
+     */
+    sdnV2: Object.freeze({
+      identityScheme: 'sdn-pq-hd-purpose-v2',
+      Purpose: Object.freeze({ AUTHENTICATION: 0, ENCRYPTION: 1, PUBLICATION: 2 }),
+      deriveSeed(masterSeed, account, purpose) {
+        V.bytesOfLength(masterSeed, 64, 'masterSeed');
+        if (!Number.isInteger(account) || account < 0 || account > 0x7fffffff) {
+          throw new HDWalletError(ErrorCode.INVALID_ARGUMENT, 'account must be 0..2^31-1');
+        }
+        if (purpose !== 0 && purpose !== 1 && purpose !== 2) {
+          throw new HDWalletError(ErrorCode.INVALID_ARGUMENT, 'purpose must be 0, 1 or 2');
+        }
+        const size = purpose === 1 ? PQ.hybridSeed : PQ.mlDsaSeed;
+        return pqCall([{ data: masterSeed, secret: true }], [size],
+          (p) => wasm._hd_pq_sdn_v2_derive_seed(p.in[0].ptr, account, purpose, p.out[0], size),
+          (r) => [checkLength(r, size)])[0];
+      },
+      publicIdentity(masterSeed, account) {
+        V.bytesOfLength(masterSeed, 64, 'masterSeed');
+        if (!Number.isInteger(account) || account < 0 || account > 0x7fffffff) {
+          throw new HDWalletError(ErrorCode.INVALID_ARGUMENT, 'account must be 0..2^31-1');
+        }
+        const [authentication, encryption, publication] = pqCall(
+          [{ data: masterSeed, secret: true }], [1952, 1216, 1952],
+          (p) => wasm._hd_pq_sdn_v2_public_identity(p.in[0].ptr, account, p.out[0], p.out[1],
+            p.out[2]),
+          (r) => { checkResult(r); return [1952, 1216, 1952]; });
+        return {
+          identityScheme: 'sdn-pq-hd-purpose-v2',
+          account,
+          authentication: { algorithm: 'ML-DSA-65', publicKey: authentication },
+          encryption: { algorithm: 'X25519+ML-KEM-768', publicKey: encryption },
+          publication: { algorithm: 'ML-DSA-65', publicKey: publication },
+        };
+      },
+    }),
+  });
 
   // ==========================================================================
   // Generic Coin API
@@ -5223,6 +5507,7 @@ function createModule(wasm) {
     aesCtr,
     slip10,
     libp2p,
+    pqc,
 
     // Key derivation helpers (convenience wrappers)
     buildSigningPath,

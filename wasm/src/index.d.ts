@@ -486,6 +486,9 @@ export interface HDWalletModule {
   // libp2p PeerID / IPNS
   libp2p: Libp2pAPI;
 
+  // Post-quantum primitives (FIPS 203 / 204 / 205) and sdn-pq-hd-purpose-v2
+  readonly pqc: PqcAPI;
+
   // Canonical SDN plugin-facing contract
   plugin: SdnPluginContract;
 
@@ -1170,6 +1173,73 @@ export interface X509API {
 // =============================================================================
 // libp2p PeerID / IPNS API
 // =============================================================================
+
+export type MlKemLevel = 768 | 1024;
+export type MlDsaLevel = 65 | 87;
+export type EciesPqKdf = 'hkdf-sha256' | 'hkdf-sha384';
+
+export interface PqcEncapsulation {
+  ciphertext: Uint8Array;
+  sharedSecret: Uint8Array;
+}
+
+/**
+ * Post-quantum primitives on OpenSSL 3.5. Every secret input is a seed:
+ * ML-KEM 64 B (d || z), hybrid 96 B (X25519 sk || ML-KEM d || z), ML-DSA 32 B
+ * (xi), SLH-DSA-SHA2-256s 96 B (SK.seed || SK.prf || PK.seed).
+ */
+export interface PqcAPI {
+  readonly sizes: Readonly<Record<string, number | Readonly<Record<number, number>>>>;
+  readonly mlKem: {
+    keygen(level: MlKemLevel, seed: Uint8Array): Uint8Array;
+    /** m (32 B) makes encapsulation deterministic, for known-answer tests. */
+    encapsulate(level: MlKemLevel, publicKey: Uint8Array, m?: Uint8Array | null): PqcEncapsulation;
+    decapsulate(level: MlKemLevel, seed: Uint8Array, ciphertext: Uint8Array): Uint8Array;
+  };
+  /**
+   * Hybrid X25519 + ML-KEM-768 with the X-Wing combiner of Go 1.26
+   * crypto/hpke.MLKEM768X25519(). Public key 1216 B = X25519 (32) || ML-KEM-768 (1184);
+   * ciphertext 1120 B = X25519 ephemeral (32) || ML-KEM-768 (1088).
+   */
+  readonly hybrid: {
+    keygen(seed: Uint8Array): Uint8Array;
+    /** eseed (64 B: ML-KEM m || X25519 ephemeral key) makes it deterministic. */
+    encapsulate(publicKey: Uint8Array, eseed?: Uint8Array | null): PqcEncapsulation;
+    decapsulate(seed: Uint8Array, ciphertext: Uint8Array): Uint8Array;
+  };
+  /** Envelope: hybrid ciphertext (1120) || nonce (12) || AES-256-GCM ciphertext || tag (16). */
+  readonly eciesPq: {
+    encrypt(publicKey: Uint8Array, plaintext: Uint8Array, options?: { aad?: Uint8Array; kdf?: EciesPqKdf }): Uint8Array;
+    decrypt(seed: Uint8Array, envelope: Uint8Array, options?: { aad?: Uint8Array; kdf?: EciesPqKdf }): Uint8Array;
+  };
+  /** Pure ML-DSA with the empty context string; hedged unless deterministic. */
+  readonly mlDsa: {
+    keygen(level: MlDsaLevel, seed: Uint8Array): Uint8Array;
+    sign(level: MlDsaLevel, seed: Uint8Array, message: Uint8Array, options?: { deterministic?: boolean }): Uint8Array;
+    verify(level: MlDsaLevel, publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean;
+  };
+  readonly slhDsa: {
+    keygen(seed: Uint8Array): Uint8Array;
+    sign(seed: Uint8Array, message: Uint8Array, options?: { deterministic?: boolean }): Uint8Array;
+    verify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean;
+  };
+  /**
+   * sdn-pq-hd-purpose-v2: HKDF-SHA512(masterSeed, "sdn-pq-hd-v2",
+   * "account/{a}/purpose/{P}/alg/{alg}/index/0").
+   */
+  readonly sdnV2: {
+    readonly identityScheme: 'sdn-pq-hd-purpose-v2';
+    readonly Purpose: Readonly<{ AUTHENTICATION: 0; ENCRYPTION: 1; PUBLICATION: 2 }>;
+    deriveSeed(masterSeed: Uint8Array, account: number, purpose: 0 | 1 | 2): Uint8Array;
+    publicIdentity(masterSeed: Uint8Array, account: number): {
+      identityScheme: 'sdn-pq-hd-purpose-v2';
+      account: number;
+      authentication: { algorithm: 'ML-DSA-65'; publicKey: Uint8Array };
+      encryption: { algorithm: 'X25519+ML-KEM-768'; publicKey: Uint8Array };
+      publication: { algorithm: 'ML-DSA-65'; publicKey: Uint8Array };
+    };
+  };
+}
 
 export interface Libp2pAPI {
   /** Compute libp2p peerID from a public key */
