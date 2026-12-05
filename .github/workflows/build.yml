@@ -70,6 +70,9 @@ jobs:
 
       - name: Run complete local gate
         run: ./scripts/ci-local.sh
+        env:
+          # Two compiler processes at once keeps the 4-vCPU / 16 GB runner out of OOM.
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
 
       - name: Emit canonical release artifacts
         shell: bash

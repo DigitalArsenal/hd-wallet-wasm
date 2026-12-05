@@ -48,7 +48,7 @@
     "./dist/client/style.css"
   ],
   "scripts": {
-    "build:wasm": "emcmake cmake -B ../build-wasm -S .. -DCMAKE_BUILD_TYPE=Release -DHD_WALLET_BUILD_WASM=ON && cmake --build ../build-wasm --target hd_wallet_wasm_npm -j8",
+    "build:wasm": "emcmake cmake -B ../build-wasm -S .. -DCMAKE_BUILD_TYPE=Release -DHD_WALLET_BUILD_WASM=ON -DHD_WALLET_USE_OPENSSL=ON && cmake --build ../build-wasm --target hd_wallet_wasm_npm",
     "build:widget-css": "node scripts/build-widget-css.mjs",
     "dev": "vite",
     "dev:full": "npm run build:wasm && vite",

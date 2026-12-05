@@ -135,7 +135,7 @@ prepare_verified_source() {
 build_native() {
   local jobs
   local native_build="${TEMP_ROOT}/native-build"
-  jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+  jobs="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
   mkdir -p "${native_build}" "${STAGED_NATIVE_DIST}/lib" "${STAGED_NATIVE_DIST}/include/openssl"
   log "building native OpenSSL ${OPENSSL_VERSION} out of tree"
   # Runs before the in-tree WebAssembly configure so the source tree is clean,
@@ -162,7 +162,7 @@ build_native() {
 
 configure_and_build() {
   local jobs
-  jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+  jobs="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
   export AR=emar
   export CC=emcc
   export CFLAGS='-Os -fno-exceptions -DOPENSSL_NO_SECURE_MEMORY -DOPENSSL_SMALL_FOOTPRINT -D__STDC_NO_ATOMICS__'
