@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.4.0 (2026-12-05)
+
+### Module-delivery key proof, statement version 2 (ML-DSA-65 session key)
+
+Part of DigitalArsenal/spacedatanetwork-stack#1652.
+
+- `signModuleDeliveryKey` (C++ `sign_module_delivery_key`, C ABI
+  `hd_sdn_sign_module_delivery_key`) now signs the statement the key server
+  verifies (space-data-network-modules `common/epm/epm_key_proof.cpp`) and the
+  console builds (`protectedDelivery.ts`), five LF-terminated lines:
+  `sdn-module-delivery-key/2`, `ml-dsa-65:<3904 lowercase hex>`,
+  `xpub:<account xpub>`, `origin:<page origin>`, `expires:<unix seconds>`.
+  The signature is unchanged: the secp256k1 account key (`m/44'/0'/<a>'`),
+  ECDSA-DER over sha256 (RFC 6979), shaped as an EPM ChainProof.
+- The session key is the 1,952-byte ML-DSA-65 public key
+  (`sessionPublicKeyHex`, 3,904 lowercase hex characters). The request's
+  `protocolVersion` is 2; version 1 and a 32-byte classical (Ed25519) session
+  key are refused with `INVALID_REQUEST`. The wallet UI controller sends
+  version 2. The proof JSON shape (`schemaVersion` 1) is unchanged.
+- Tests: native `SdnSigning.ModuleDeliveryKeyV2SignsMlDsa65SessionKeyStatement`
+  (exact statement bytes, Crypto++ secp256k1 verification, refusals);
+  `wasm/test/module-delivery-key-v2.e2e.mjs` (exact bytes, wallet and
+  node:crypto verification, xpub key offset, refusals), run by `test:wasm`.
+  `scripts/cross-verify-epm-key-proof.mjs --modules <dir> [--console <dir>]`
+  compiles the key server's `epm_key_proof.cpp` and verifies the wallet's
+  proof with it, and checks the console's statement builder byte for byte.
+
 ## 2.3.0 (2026-12-04)
 
 ### Post-quantum primitives on OpenSSL 3.5.4 and the sdn-pq-hd-purpose-v2 identity

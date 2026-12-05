@@ -1,6 +1,6 @@
 {
   "name": "hd-wallet-wasm",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Comprehensive HD Wallet implementation in WebAssembly - BIP-32/39/44, multi-curve, multi-chain support",
   "type": "module",
   "main": "./dist/runtime/index.mjs",
@@ -44,7 +44,7 @@
     "test:artifact": "node test/test_bundle_browser_artifact.mjs",
     "test:sdn-plugin": "node test/test_sdn_plugin_compliance.mjs",
     "test:all": "node test/test_all.mjs",
-    "test": "npm run test:artifact && npm run test:all",
+    "test": "npm run test:artifact && npm run test:all && node --test test/module-delivery-key-v2.e2e.mjs",
     "test:bip39": "node test/test_bip39.mjs",
     "test:bip32": "node test/test_bip32.mjs",
     "test:vectors": "node test/test_vectors.mjs",

@@ -1739,10 +1739,10 @@ std::variant<ModuleDeliveryKeyFields, IdentityError> parseModuleDeliveryKey(
         !stringMember(value, "origin", result.origin) ||
         !stringMember(value, "sessionPublicKeyHex", session_hex) ||
         !uint32Member(value, "expiresAt", expires_at) ||
-        !lowerHex(session_hex, 64)) {
+        !lowerHex(session_hex, kModuleDeliverySessionKeyBytes * 2)) {
         return IdentityError::InvalidRequest;
     }
-    for (size_t i = 0; i < 32; ++i) {
+    for (size_t i = 0; i < kModuleDeliverySessionKeyBytes; ++i) {
         const auto nibble = [](char c) -> uint8_t {
             return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'a' + 10);
         };

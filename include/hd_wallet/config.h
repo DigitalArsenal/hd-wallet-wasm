@@ -11,9 +11,9 @@
 
 // Version information
 #define HD_WALLET_VERSION_MAJOR 2
-#define HD_WALLET_VERSION_MINOR 3
+#define HD_WALLET_VERSION_MINOR 4
 #define HD_WALLET_VERSION_PATCH 0
-#define HD_WALLET_VERSION_STRING "2.3.0"
+#define HD_WALLET_VERSION_STRING "2.4.0"
 
 // =============================================================================
 // Build Environment Detection

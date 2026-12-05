@@ -1059,6 +1059,36 @@ describe('WalletOriginController generation and handle ownership', () => {
     expect(platformCalls).toBe(0);
   });
 
+  test('module-delivery key proof asks for statement version 2 for the page origin', async () => {
+    const document = new FakeDocument();
+    const window = fakeWindow(document);
+    window.location.origin = 'https://spaceaware.io';
+    const calls = [];
+    const proof = Object.freeze({ schemaVersion: 1 });
+    const controller = new WalletOriginController({
+      document,
+      registry: {},
+      relay: {},
+      storage: memoryStorage(),
+      wasm: {
+        derivePasswordIdentity() { return { handle: 'password-handle', identity: identity() }; },
+        destroySdnIdentity() {},
+        signModuleDeliveryKey(...args) { calls.push(args); return proof; },
+        sha256() { return new Uint8Array(32); },
+      },
+      window,
+    });
+    await controller.unlockPassword(approvalControls('alice', 'correct horse battery staple'));
+    const sessionPublicKeyHex = 'ab'.repeat(1952);
+
+    expect(controller.signModuleDeliveryKey({ sessionPublicKeyHex, expiresAt: 1800000000 })).toBe(proof);
+    expect(calls).toEqual([[
+      'password-handle',
+      { protocolVersion: 2, origin: 'https://spaceaware.io', sessionPublicKeyHex, expiresAt: 1800000000 },
+      'spaceaware-module-delivery-key-v1',
+    ]]);
+  });
+
   test('selected Remember owns two distinct password copies and preserves the fresh source handle', async () => {
     const document = new FakeDocument();
     const window = fakeWindow(document);
