@@ -191,17 +191,29 @@ struct SdnPublishSignature {
     std::array<uint8_t, 32> request_digest;
 };
 
+/// Bytes of the session's module-delivery key: an ML-DSA-65 public key
+/// (FIPS 204). A 32-byte classical (Ed25519) key is refused.
+inline constexpr size_t kModuleDeliverySessionKeyBytes = 1952;
+
 /// "This session key may fetch paid modules for this account": the session's
-/// Ed25519 module-delivery key, the page origin and an expiry (unix seconds).
+/// ML-DSA-65 module-delivery key, the page origin and an expiry (unix
+/// seconds). protocol_version must be 2; version 1 (an Ed25519 session key)
+/// is refused, as the key server refuses it.
 struct ModuleDeliveryKeyFields {
     uint32_t protocol_version;
     std::string origin;
-    std::array<uint8_t, 32> session_public;
+    std::array<uint8_t, kModuleDeliverySessionKeyBytes> session_public;
     uint64_t expires_at;
 };
 
-/// The account key's ECDSA (DER, over sha256) signature of the byte-replayed
-/// statement, as an EPM ChainProof carries it.
+/// The account key's ECDSA (secp256k1, DER, over sha256) signature of the
+/// byte-replayed statement, as an EPM ChainProof carries it. The statement is
+/// five LF-terminated lines (modules common/epm/epm_key_proof.cpp):
+///   sdn-module-delivery-key/2
+///   ml-dsa-65:<3904 lowercase hex, the session key>
+///   xpub:<account xpub>
+///   origin:<page origin>
+///   expires:<unix seconds>
 struct ModuleDeliveryKeyProof {
     uint32_t schema_version;
     std::string key_path;

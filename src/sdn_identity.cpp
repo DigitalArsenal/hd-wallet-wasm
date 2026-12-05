@@ -1155,9 +1155,10 @@ IdentityOutcome<ModuleDeliveryKeyProof> sign_module_delivery_key(
             row->operation != RegisteredOperation::ModuleDeliveryKey) {
             return IdentityError::OperationNotAllowed;
         }
-        // The key server refuses a statement valid for more than 31 days; the
-        // wallet bounds it the same way against absurd values (no trusted clock).
-        if (request.protocol_version != 1 || !validPublishOrigin(request.origin) ||
+        // The key server refuses a statement valid for more than 24 h + 5 min
+        // from its own clock; the wallet has no trusted clock and only bounds
+        // absurd values. Version 1 (Ed25519 session key) is refused.
+        if (request.protocol_version != 2 || !validPublishOrigin(request.origin) ||
             request.expires_at == 0 || request.expires_at > (uint64_t{1} << 40)) {
             return IdentityError::InvalidRequest;
         }
@@ -1167,8 +1168,8 @@ IdentityOutcome<ModuleDeliveryKeyProof> sign_module_delivery_key(
             session_hex.push_back(kHex[b >> 4]);
             session_hex.push_back(kHex[b & 0x0f]);
         }
-        const std::string statement = std::string("sdn-module-delivery-key/1\n") +
-            "ed25519:" + session_hex + "\n" +
+        const std::string statement = std::string("sdn-module-delivery-key/2\n") +
+            "ml-dsa-65:" + session_hex + "\n" +
             "xpub:" + record->material.account_xpub + "\n" +
             "origin:" + request.origin + "\n" +
             "expires:" + std::to_string(request.expires_at) + "\n";

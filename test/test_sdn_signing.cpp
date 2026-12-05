@@ -1,6 +1,9 @@
 #include "test_framework.h"
 
 #include "canonical_json.h"
+#include "hd_wallet/ecdsa.h"
+#include "hd_wallet/hash.h"
+#include "hd_wallet/pqc.h"
 #include "hd_wallet/sdn_identity.h"
 #include "sdn_identity_internal.h"
 
@@ -1148,5 +1151,131 @@ TEST_CASE(SdnSigning, HkdfAndAesGcmMatchIndependentPrimitiveKnownAnswers) {
     ASSERT_STR_EQ("00000000000000000000000000000000",
                   test::bytesToHex(take(testing_aes256_gcm_open(
                       bytes(key), bytes(nonce), bytes(sealed), bytes(aad)))));
+#endif
+}
+
+namespace {
+
+// The 1952-byte ML-DSA-65 public key of a fixed seed (xi = 0x00..0x1f).
+std::array<uint8_t, kModuleDeliverySessionKeyBytes> moduleDeliverySessionKey() {
+    std::array<uint8_t, 32> xi{};
+    for (size_t i = 0; i < xi.size(); ++i) xi[i] = static_cast<uint8_t>(i);
+    std::array<uint8_t, kModuleDeliverySessionKeyBytes> key{};
+    ASSERT_EQ(static_cast<int32_t>(kModuleDeliverySessionKeyBytes), hd_wallet::pqc::mldsa_keygen(hd_wallet::pqc::MlDsaLevel::MlDsa65,
+                                              xi.data(), key.data(), key.size()));
+    return key;
+}
+
+// Bitcoin base58 to bytes, as the key server decodes the xpub.
+std::vector<uint8_t> base58DecodeForTest(const std::string& text) {
+    static const std::string alphabet =
+        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    std::vector<uint8_t> magnitude;
+    size_t zeros = 0;
+    while (zeros < text.size() && text[zeros] == '1') ++zeros;
+    for (size_t i = zeros; i < text.size(); ++i) {
+        const auto digit = alphabet.find(text[i]);
+        ASSERT_TRUE(digit != std::string::npos);
+        unsigned carry = static_cast<unsigned>(digit);
+        for (auto it = magnitude.rbegin(); it != magnitude.rend(); ++it) {
+            carry += 58U * *it;
+            *it = static_cast<uint8_t>(carry & 0xff);
+            carry >>= 8;
+        }
+        while (carry > 0) {
+            magnitude.insert(magnitude.begin(), static_cast<uint8_t>(carry & 0xff));
+            carry >>= 8;
+        }
+    }
+    std::vector<uint8_t> out(zeros, 0);
+    out.insert(out.end(), magnitude.begin(), magnitude.end());
+    return out;
+}
+
+// The key server's check (modules common/epm/epm_key_proof.cpp): ECDSA-DER
+// over sha256(statement) by the compressed secp256k1 account key. The key
+// server's own verifier runs in scripts/cross-verify-epm-key-proof.mjs.
+bool verifySecp256k1Der(const std::string& message, const std::vector<uint8_t>& der,
+                        const std::array<uint8_t, 33>& compressed) {
+    const auto compact = hd_wallet::ecdsa::derToCompact(hd_wallet::ByteVector(der.begin(), der.end()));
+    if (!compact.ok()) return false;
+    const auto digest = hd_wallet::hash::sha256(
+        reinterpret_cast<const uint8_t*>(message.data()), message.size());
+    hd_wallet::Bytes32 hash{};
+    std::copy(digest.begin(), digest.end(), hash.begin());
+    hd_wallet::Bytes33 key{};
+    std::copy(compressed.begin(), compressed.end(), key.begin());
+    return hd_wallet::ecdsa::secp256k1Verify(key, hash, compact.value);
+}
+
+}  // namespace
+
+TEST_CASE(SdnSigning, ModuleDeliveryKeyV2SignsMlDsa65SessionKeyStatement) {
+#if HD_WALLET_FIPS_MODE
+    ModuleDeliveryKeyFields fips{2, "https://spaceaware.io", {}, 1800000000ULL};
+    assertError(IdentityError::FipsNotAllowed,
+                sign_module_delivery_key(0, fips, RegistryRowId::SpaceAwareModuleDeliveryKey));
+#else
+    static_assert(kModuleDeliverySessionKeyBytes == hd_wallet::pqc::kMlDsa65PublicKeySize);
+    const auto handle = deriveNew();
+    const auto identity = take(describe_identity(handle));
+    const ModuleDeliveryKeyFields request{
+        2, "https://spaceaware.io", moduleDeliverySessionKey(), 1800000000ULL};
+    const auto proof = take(sign_module_delivery_key(
+        handle, request, RegistryRowId::SpaceAwareModuleDeliveryKey));
+
+    const std::string session_hex = test::bytesToHex(
+        std::vector<uint8_t>(request.session_public.begin(), request.session_public.end()));
+    ASSERT_EQ(size_t{3904}, session_hex.size());
+    ASSERT_TRUE(std::none_of(session_hex.begin(), session_hex.end(),
+                             [](char c) { return c >= 'A' && c <= 'F'; }));
+    const std::string expected = "sdn-module-delivery-key/2\n"
+                                 "ml-dsa-65:" + session_hex + "\n"
+                                 "xpub:" + identity.account_xpub + "\n"
+                                 "origin:https://spaceaware.io\n"
+                                 "expires:1800000000\n";
+    ASSERT_STR_EQ(expected, proof.statement);
+    ASSERT_EQ(uint32_t{1}, proof.schema_version);
+    ASSERT_STR_EQ("m/44'/0'/0'", proof.key_path);
+    ASSERT_STR_EQ(identity.account_xpub, proof.account_xpub);
+
+    // The proof's key is the key the xpub encodes (bytes 45..77 of the 82-byte
+    // serialization), which is what the key server reads.
+    const auto decoded = base58DecodeForTest(proof.account_xpub);
+    ASSERT_EQ(size_t{82}, decoded.size());
+    ASSERT_TRUE(std::equal(proof.account_public.begin(), proof.account_public.end(),
+                           decoded.begin() + 45));
+
+    ASSERT_TRUE(verifySecp256k1Der(proof.statement, proof.signature_der, proof.account_public));
+    std::string tampered = proof.statement;
+    tampered[tampered.size() - 2] ^= 1;
+    ASSERT_TRUE(!verifySecp256k1Der(tampered, proof.signature_der, proof.account_public));
+
+    // RFC 6979: the same request signs to the same bytes.
+    const auto again = take(sign_module_delivery_key(
+        handle, request, RegistryRowId::SpaceAwareModuleDeliveryKey));
+    ASSERT_TRUE(again.signature_der == proof.signature_der);
+
+    // Version 1 (an Ed25519 session key) is refused.
+    auto v1 = request;
+    v1.protocol_version = 1;
+    assertError(IdentityError::InvalidRequest,
+                sign_module_delivery_key(handle, v1, RegistryRowId::SpaceAwareModuleDeliveryKey));
+    auto no_origin = request;
+    no_origin.origin = "http://spaceaware.io";
+    assertError(IdentityError::InvalidRequest,
+                sign_module_delivery_key(handle, no_origin,
+                                         RegistryRowId::SpaceAwareModuleDeliveryKey));
+    auto no_expiry = request;
+    no_expiry.expires_at = 0;
+    assertError(IdentityError::InvalidRequest,
+                sign_module_delivery_key(handle, no_expiry,
+                                         RegistryRowId::SpaceAwareModuleDeliveryKey));
+    assertError(IdentityError::OperationNotAllowed,
+                sign_module_delivery_key(handle, request, RegistryRowId::SpaceAwarePublishRequest));
+    assertError(IdentityError::OperationNotAllowed,
+                sign_module_delivery_key(deriveLegacy(), request,
+                                         RegistryRowId::SpaceAwareModuleDeliveryKey));
+    destroy_identity(handle);
 #endif
 }

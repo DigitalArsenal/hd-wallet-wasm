@@ -353,10 +353,15 @@ export interface SdnIdentityCapabilities {
     request: SdnPublishRequest,
     registryRow: 'spaceaware-publish-request-v1',
   ): SdnPublishSignature;
-  /** The account key's EPM ChainProof that a session key may fetch paid modules. */
+  /**
+   * The account key's EPM ChainProof that a session key may fetch paid modules:
+   * secp256k1 ECDSA-DER over sha256 of the `sdn-module-delivery-key/2`
+   * statement. `sessionPublicKeyHex` is the 1,952-byte ML-DSA-65 session
+   * public key as 3,904 lowercase hex characters; a 32-byte key is refused.
+   */
   signModuleDeliveryKey(
     handle: SdnIdentityHandle,
-    request: { protocolVersion: 1; origin: string; sessionPublicKeyHex: string; expiresAt: number },
+    request: { protocolVersion: 2; origin: string; sessionPublicKeyHex: string; expiresAt: number },
     registryRow: 'spaceaware-module-delivery-key-v1',
   ): {
     schemaVersion: 1;

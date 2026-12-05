@@ -8,10 +8,10 @@ and signed approval requests.
 ## Install
 
 ```sh
-npm install hd-wallet-ui@2.3.0
+npm install hd-wallet-ui@2.4.0
 ```
 
-`hd-wallet-wasm` 2.3.0 is the package's only runtime dependency.
+`hd-wallet-wasm` 2.4.0 is the package's only runtime dependency.
 
 ## Published surfaces
 
