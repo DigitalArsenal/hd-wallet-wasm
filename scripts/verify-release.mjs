@@ -784,20 +784,30 @@ async function assertLineage(sourceRef) {
       // merge-base alone while the commit is an ancestor; this answer does not
       // depend on merge-base's generation-number shortcuts.
       let reachable = false;
+      let revListDetail = '';
       try {
-        reachable = execFileSync('git', ['rev-list', sourceRef], {
+        const lines = execFileSync('git', ['rev-list', sourceRef], {
           cwd: repositoryDirectory,
           encoding: 'utf8',
           maxBuffer: 64 * 1024 * 1024,
           stdio: ['ignore', 'pipe', 'pipe'],
-        }).split('\n').includes(commit);
-      } catch {
+        }).split('\n').filter(Boolean);
+        reachable = lines.includes(commit);
+        revListDetail = `rev-list count=${lines.length}`;
+      } catch (revError) {
         reachable = false;
+        const revErr = String(revError?.stderr ?? revError?.message ?? '').trim().slice(0, 200);
+        revListDetail = `rev-list exit=${revError?.status ?? 'err'}${revErr ? `: ${revErr}` : ''}`;
       }
       if (!reachable) {
         const stderr = String(error?.stderr ?? '').trim().slice(0, 400);
+        let headSha = 'unknown';
+        try {
+          headSha = runGit(['rev-parse', sourceRef]);
+        } catch {}
         fail(`required lineage ancestor is absent: ${commit}`
-          + ` (git merge-base exit ${error?.status ?? 'unknown'}${stderr ? `: ${stderr}` : ''})`);
+          + ` (head=${headSha}; git merge-base exit ${error?.status ?? 'unknown'}`
+          + `${stderr ? `: ${stderr}` : ''}; ${revListDetail})`);
       }
     }
   }
