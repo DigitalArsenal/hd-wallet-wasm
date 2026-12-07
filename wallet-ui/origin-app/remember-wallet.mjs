@@ -120,18 +120,17 @@ function exactKeys(value, expected) {
     && actual.every((key, index) => key === sortedExpected[index]);
 }
 
-function exactDataRecord(value, expected) {
-  if (!exactKeys(value, expected)) return null;
-  const output = {};
-  for (const field of expected) {
-    let descriptor;
-    try { descriptor = Object.getOwnPropertyDescriptor(value, field); } catch { return null; }
-    if (!descriptor?.enumerable || !('value' in descriptor) || descriptor.value === undefined) {
-      return null;
-    }
-    output[field] = descriptor.value;
+function ownDataProperty(record, field) {
+  if (!ordinaryRecord(record)) return { present: false, valid: false, value: undefined };
+  let descriptor;
+  try { descriptor = Object.getOwnPropertyDescriptor(record, field); } catch {
+    return { present: false, valid: false, value: undefined };
   }
-  return output;
+  if (!descriptor) return { present: false, valid: true, value: undefined };
+  if (!descriptor.enumerable || !('value' in descriptor)) {
+    return { present: true, valid: false, value: undefined };
+  }
+  return { present: true, valid: true, value: descriptor.value };
 }
 
 function ordinaryFullSpanBytes(value, length = null) {
@@ -245,12 +244,38 @@ function snapshotCredential(credential) {
   });
 }
 
-function creationPrfEnabled(snapshot) {
-  const extensionResults = exactDataRecord(snapshot.readExtensionResults(), ['prf']);
-  const prf = extensionResults ? exactDataRecord(extensionResults.prf, ['enabled']) : null;
-  if (!prf || prf.enabled !== true) {
+function copyAndWipePrfFirst(results) {
+  const firstProp = ownDataProperty(results, 'first');
+  if (!firstProp.present || !firstProp.valid || !ordinaryArrayBuffer(firstProp.value, 32, 32)) {
     fail('WEBAUTHN_PRF_REQUIRED');
   }
+  const platformPrf = new Uint8Array(firstProp.value);
+  const copy = Reflect.apply(intrinsicUint8Slice, platformPrf, []);
+  wipe(platformPrf);
+  return copy;
+}
+
+function creationPrfResult(snapshot) {
+  const extensionResults = snapshot.readExtensionResults();
+  const prfProp = ownDataProperty(extensionResults, 'prf');
+  if (!prfProp.present || !prfProp.valid || !ordinaryRecord(prfProp.value)) {
+    fail('WEBAUTHN_PRF_REQUIRED');
+  }
+  const prf = prfProp.value;
+  const enabledProp = ownDataProperty(prf, 'enabled');
+  if (!enabledProp.valid) fail('WEBAUTHN_PRF_REQUIRED');
+  if (enabledProp.present && enabledProp.value !== undefined && enabledProp.value !== true) {
+    fail('WEBAUTHN_PRF_REQUIRED');
+  }
+  const resultsProp = ownDataProperty(prf, 'results');
+  if (!resultsProp.valid) fail('WEBAUTHN_PRF_REQUIRED');
+  if (resultsProp.present && resultsProp.value !== undefined) {
+    return copyAndWipePrfFirst(resultsProp.value);
+  }
+  if (enabledProp.value !== true) {
+    fail('WEBAUTHN_PRF_REQUIRED');
+  }
+  return null;
 }
 
 function assertionPrfOutput(credential, expectedCredentialId) {
@@ -261,17 +286,16 @@ function assertionPrfOutput(credential, expectedCredentialId) {
     fail('WEBAUTHN_CREDENTIAL_MISMATCH');
   }
   wipe(actualCredentialId);
-  const extensionResults = exactDataRecord(snapshot.readExtensionResults(), ['prf']);
-  const prf = extensionResults ? exactDataRecord(extensionResults.prf, ['results']) : null;
-  const results = prf ? exactDataRecord(prf.results, ['first']) : null;
-  const first = results?.first;
-  if (!ordinaryArrayBuffer(first, 32, 32)) {
+  const extensionResults = snapshot.readExtensionResults();
+  const prfProp = ownDataProperty(extensionResults, 'prf');
+  if (!prfProp.present || !prfProp.valid || !ordinaryRecord(prfProp.value)) {
     fail('WEBAUTHN_PRF_REQUIRED');
   }
-  const platformPrf = new Uint8Array(first);
-  const copy = Reflect.apply(intrinsicUint8Slice, platformPrf, []);
-  wipe(platformPrf);
-  return copy;
+  const resultsProp = ownDataProperty(prfProp.value, 'results');
+  if (!resultsProp.present || !resultsProp.valid) {
+    fail('WEBAUTHN_PRF_REQUIRED');
+  }
+  return copyAndWipePrfFirst(resultsProp.value);
 }
 
 function makeAssertionRequest({ challenge, credentialId, prfInput, rpId, signal }) {
@@ -479,7 +503,7 @@ export function createRememberedWalletCoordinator(configuration) {
               userVerification: 'required',
             },
             challenge: creationChallenge,
-            extensions: { prf: {} },
+            extensions: { prf: { eval: { first: prfInput.slice() } } },
             pubKeyCredParams: [
               { alg: -7, type: 'public-key' },
               { alg: -257, type: 'public-key' },
@@ -501,8 +525,7 @@ export function createRememberedWalletCoordinator(configuration) {
       assertCurrent();
       const credentialSnapshot = snapshotCredential(credential);
       credentialId = credentialSnapshot.rawId;
-      creationPrfEnabled(credentialSnapshot);
-      rawPrf = await requestAssertion({
+      rawPrf = creationPrfResult(credentialSnapshot) ?? await requestAssertion({
         assertCurrent,
         credentialId,
         credentials,

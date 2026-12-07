@@ -32,6 +32,36 @@ function fail(code) {
   throw new WalletOriginError(code);
 }
 
+function rememberFailureStatus(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const name = typeof error?.name === 'string' ? error.name : '';
+  if (code === 'WEBAUTHN_PRF_REQUIRED') {
+    return 'Wallet was not remembered: this passkey authenticator does not support WebAuthn PRF.';
+  }
+  if (code === 'STORAGE_QUARANTINED') {
+    return 'Wallet was not remembered: clear the quarantined wallet record first.';
+  }
+  if (code === 'WEBAUTHN_CREDENTIAL_MISMATCH' || code === 'WEBAUTHN_INVALID_RESPONSE') {
+    return 'Wallet was not remembered: unexpected passkey response.';
+  }
+  if (name === 'NotAllowedError') {
+    return 'Wallet was not remembered: passkey confirmation was cancelled or timed out.';
+  }
+  if (name === 'NotSupportedError') {
+    return 'Wallet was not remembered: passkey PRF is not supported on this device.';
+  }
+  if (name === 'SecurityError') {
+    return 'Wallet was not remembered: passkey origin check failed.';
+  }
+  if (name === 'InvalidStateError') {
+    return 'Wallet was not remembered: passkey is already registered or unavailable.';
+  }
+  if (name === 'AbortError') {
+    return 'Wallet was not remembered: passkey request was cancelled.';
+  }
+  return 'Wallet was not remembered.';
+}
+
 function rethrowContextError(error) {
   if (error instanceof WalletOperationError) throw new WalletOriginError(error.code);
   throw error;
@@ -690,7 +720,7 @@ export class WalletOriginController {
             this.revokeNow('remembered-wallet-cleanup-failed');
             fail('DESTRUCTION_FAILED');
           }
-          try { if (rememberStatus) rememberStatus.textContent = 'Wallet was not remembered.'; } catch {
+          try { if (rememberStatus) rememberStatus.textContent = rememberFailureStatus(error); } catch {
             // The fresh identity remains valid after complete temporary cleanup.
           }
         }
