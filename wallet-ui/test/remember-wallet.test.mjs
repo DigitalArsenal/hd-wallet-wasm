@@ -505,7 +505,7 @@ describe('PRF-only remembered wallet coordinator', () => {
     expect(creation.publicKey).toMatchObject({
       attestation: 'none',
       authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
-      extensions: { prf: {} },
+      extensions: { prf: { eval: { first: expect.any(Uint8Array) } } },
       pubKeyCredParams: [
         { alg: -7, type: 'public-key' },
         { alg: -257, type: 'public-key' },
