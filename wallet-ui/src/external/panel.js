@@ -132,23 +132,24 @@ export function createExternalWalletPanel({
     ...(unschedule ? { unschedule } : {}),
   });
 
-  function walletRow({ icon, name, kind, key, onPick }) {
+  function createWalletRow(rec) {
     const row = el('button', 'hdw-ext-wallet');
     row.type = 'button';
     row.disabled = connecting !== '';
-    if (icon) {
+    if (rec.icon) {
       const img = el('img', 'hdw-ext-wicon');
-      img.src = icon; // data: URI or nothing — accounts.js sanitized
+      img.src = rec.icon; // data: URI or nothing — accounts.js sanitized
       img.alt = '';
       row.appendChild(img);
     } else {
       row.appendChild(el('span', 'hdw-ext-wicon hdw-ext-wicon-fallback', '◆'));
     }
-    row.appendChild(el('span', 'hdw-ext-wname', name));
-    row.appendChild(
-      el('span', 'hdw-ext-wkind', connecting === key ? COPY.connecting : kind)
-    );
-    row.addEventListener('click', onPick);
+    row.appendChild(el('span', 'hdw-ext-wname', rec.name));
+    const kindEl = el('span', 'hdw-ext-wkind', connecting === rec.pickKey ? COPY.connecting : rec.kind);
+    row.appendChild(kindEl);
+    row.addEventListener('click', () => rec.onPick());
+    rec.row = row;
+    rec.kindEl = kindEl;
     return row;
   }
 
@@ -301,12 +302,48 @@ export function createExternalWalletPanel({
     return card;
   }
 
-  function render() {
-    root.textContent = '';
+  // Reconcile the panel in place instead of wiping root.textContent on every
+  // discovery emit; otherwise repeated EIP-6963 / Wallet Standard re-announces
+  // and settle ticks tear down and visibly flash already-rendered wallet rows.
+  let renderedMode = '';
+  let renderedConnectedKey = '';
+  let listEl = null;
+  let noticeEl = null;
+  const rowMap = new Map();
 
+  function syncNotice() {
+    if (notice) {
+      if (!noticeEl) {
+        noticeEl = el('div', 'hdw-ext-notice', notice);
+        root.appendChild(noticeEl);
+      } else {
+        if (noticeEl.textContent !== notice) noticeEl.textContent = notice;
+        if (root.lastChild !== noticeEl) root.appendChild(noticeEl);
+      }
+    } else if (noticeEl) {
+      noticeEl.remove();
+      noticeEl = null;
+    }
+  }
+
+  function resetBody(mode) {
+    root.textContent = '';
+    listEl = null;
+    noticeEl = null;
+    rowMap.clear();
+    renderedConnectedKey = '';
+    renderedMode = mode;
+  }
+
+  function render() {
     if (connectedView && connected) {
-      root.appendChild(renderConnected());
-      if (notice) root.appendChild(el('div', 'hdw-ext-notice', notice));
+      const connKey = `${connected.lane}|${connected.address}|${connected.chainId ?? ''}|${connected.walletName ?? ''}`;
+      if (renderedMode !== 'connected' || renderedConnectedKey !== connKey) {
+        resetBody('connected');
+        renderedConnectedKey = connKey;
+        root.appendChild(renderConnected());
+      }
+      syncNotice();
       return;
     }
 
@@ -314,53 +351,103 @@ export function createExternalWalletPanel({
       discovered.evm.length > 0 || discovered.solana.length > 0 || discovered.legacy !== null;
 
     if (!discovered.settled && !hasAny) {
-      root.appendChild(el('div', 'hdw-ext-scan', COPY.scanning));
-    } else if (!hasAny) {
-      // HONEST no-wallet state: no dead buttons.
-      const box = el('div', 'hdw-ext-nowallet');
-      box.appendChild(el('span', 'hdw-ext-nwtitle', COPY.noWalletTitle));
-      box.appendChild(el('span', 'hdw-ext-nwbody', COPY.noWalletBody));
-      root.appendChild(box);
-    } else {
-      const list = el('div', 'hdw-ext-list');
-      list.setAttribute('role', 'list');
-      for (const entry of discovered.evm) {
-        list.appendChild(
-          walletRow({
-            icon: entry.info.icon,
-            name: entry.info.name,
-            kind: 'EVM',
-            key: entry.info.uuid,
-            onPick: () => pickEvm(entry, entry.info.uuid),
-          })
-        );
+      if (renderedMode !== 'scanning') {
+        resetBody('scanning');
+        root.appendChild(el('div', 'hdw-ext-scan', COPY.scanning));
       }
-      for (const entry of discovered.solana) {
-        list.appendChild(
-          walletRow({
-            icon: entry.icon,
-            name: entry.name,
-            kind: 'SOLANA',
-            key: entry.name,
-            onPick: () => pickSolana(entry, entry.name),
-          })
-        );
-      }
-      if (discovered.legacy) {
-        list.appendChild(
-          walletRow({
-            icon: null,
-            name: discovered.legacy.info.name,
-            kind: 'EVM',
-            key: 'legacy',
-            onPick: () => pickEvm(discovered.legacy, 'legacy'),
-          })
-        );
-      }
-      root.appendChild(list);
+      syncNotice();
+      return;
     }
 
-    if (notice) root.appendChild(el('div', 'hdw-ext-notice', notice));
+    if (!hasAny) {
+      if (renderedMode !== 'nowallet') {
+        resetBody('nowallet');
+        // HONEST no-wallet state: no dead buttons.
+        const box = el('div', 'hdw-ext-nowallet');
+        box.appendChild(el('span', 'hdw-ext-nwtitle', COPY.noWalletTitle));
+        box.appendChild(el('span', 'hdw-ext-nwbody', COPY.noWalletBody));
+        root.appendChild(box);
+      }
+      syncNotice();
+      return;
+    }
+
+    if (renderedMode !== 'list' || !listEl) {
+      resetBody('list');
+      listEl = el('div', 'hdw-ext-list');
+      listEl.setAttribute('role', 'list');
+      root.appendChild(listEl);
+    }
+
+    const items = [];
+    for (const entry of discovered.evm) {
+      items.push({
+        key: `evm:${entry.info.uuid}`,
+        pickKey: entry.info.uuid,
+        icon: entry.info.icon,
+        name: entry.info.name,
+        kind: 'EVM',
+        onPick: () => pickEvm(entry, entry.info.uuid),
+      });
+    }
+    for (const entry of discovered.solana) {
+      items.push({
+        key: `sol:${entry.name}|${entry.icon ?? ''}`,
+        pickKey: entry.name,
+        icon: entry.icon,
+        name: entry.name,
+        kind: 'SOLANA',
+        onPick: () => pickSolana(entry, entry.name),
+      });
+    }
+    if (discovered.legacy) {
+      items.push({
+        key: 'legacy',
+        pickKey: 'legacy',
+        icon: null,
+        name: discovered.legacy.info.name,
+        kind: 'EVM',
+        onPick: () => pickEvm(discovered.legacy, 'legacy'),
+      });
+    }
+
+    const nextKeys = new Set(items.map((item) => item.key));
+    for (const [key, rec] of rowMap.entries()) {
+      if (!nextKeys.has(key)) {
+        rec.row.remove();
+        rowMap.delete(key);
+      }
+    }
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx];
+      let rec = rowMap.get(item.key);
+      if (!rec || rec.icon !== item.icon || rec.name !== item.name) {
+        const nextRec = { ...item, row: null, kindEl: null };
+        const newRow = createWalletRow(nextRec);
+        if (rec) {
+          rec.row.replaceWith(newRow);
+        } else {
+          const refNode = listEl.children[idx] ?? null;
+          listEl.insertBefore(newRow, refNode);
+        }
+        rowMap.set(item.key, nextRec);
+        rec = nextRec;
+      } else {
+        rec.onPick = item.onPick;
+        rec.pickKey = item.pickKey;
+        rec.kind = item.kind;
+        const wantDisabled = connecting !== '';
+        if (rec.row.disabled !== wantDisabled) rec.row.disabled = wantDisabled;
+        const wantKind = connecting === item.pickKey ? COPY.connecting : item.kind;
+        if (rec.kindEl.textContent !== wantKind) rec.kindEl.textContent = wantKind;
+        if (listEl.children[idx] !== rec.row) {
+          listEl.insertBefore(rec.row, listEl.children[idx] ?? null);
+        }
+      }
+    }
+
+    syncNotice();
   }
 
   const unsubscribe = discovery.subscribe((view) => {
