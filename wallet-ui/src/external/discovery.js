@@ -168,6 +168,17 @@ export function createDiscovery({
     const info = normalizeWalletInfo(event?.detail?.info);
     const provider = event?.detail?.provider;
     if (!info || !provider || typeof provider.request !== 'function') return;
+    const prev = evm.get(info.uuid);
+    if (
+      legacy === null &&
+      prev !== undefined &&
+      prev.provider === provider &&
+      prev.info.name === info.name &&
+      prev.info.rdns === info.rdns &&
+      prev.info.icon === info.icon
+    ) {
+      return;
+    }
     // A 6963 wallet arriving retires the legacy admission: same injector,
     // better identity.
     legacy = null;
@@ -177,11 +188,22 @@ export function createDiscovery({
 
   const admitSolana = (wallet) => {
     if (!isSolanaStandardWallet(wallet) || solana.has(wallet)) return;
-    solana.set(wallet, Object.freeze({
-      name: String(wallet.name).trim(),
-      icon: sanitizeIcon(wallet.icon),
-      wallet,
-    }));
+    const name = String(wallet.name).trim();
+    const icon = sanitizeIcon(wallet.icon);
+    // Some extensions hand out a fresh wrapper object on repeated app-ready
+    // dispatches; refresh the backing wallet in place without duplicating or
+    // firing redundant subscriber renders when identity is unchanged.
+    for (const [, existing] of solana.entries()) {
+      if (existing.name === name && existing.icon === icon) {
+        const entries = [...solana.entries()].map(([k, v]) =>
+          v === existing ? [wallet, Object.freeze({ name, icon, wallet })] : [k, v],
+        );
+        solana.clear();
+        for (const [k, v] of entries) solana.set(k, v);
+        return;
+      }
+    }
+    solana.set(wallet, Object.freeze({ name, icon, wallet }));
     emit();
   };
 
@@ -235,6 +257,7 @@ export function createDiscovery({
   };
 
   const settle = () => {
+    if (settled) return;
     settled = true;
     drainNavigatorWallets();
     // Legacy Solana fallback: if a wallet like Phantom injected
