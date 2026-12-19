@@ -284,6 +284,7 @@ export function createPasswordCredentialPrompt({
   const passwordControl = document.createElement('input');
   passwordControl.type = 'password';
   passwordControl.name = 'password';
+  passwordControl.value = '';
   passwordControl.autocomplete = 'current-password';
   passwordControl.required = true;
   appendLabelledControl(document, form, 'Username', usernameControl);
