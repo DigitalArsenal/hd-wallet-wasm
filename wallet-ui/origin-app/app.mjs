@@ -196,12 +196,74 @@ function installQuarantineManager({
   });
 }
 
+// Match the password-scrypt-v2 length checks in src/password_profile.cpp.
+// HTML minlength counts UTF-16 code units. The wallet counts Unicode scalars
+// and also bounds UTF-8 bytes. Never truncate or normalize a wallet password.
+let passwordHintId = 0;
+function installPasswordLength(document, form, input, submit) {
+  const minimum = 12;
+  const maximum = 128;
+  const byteLimit = 256;
+  const scratch = new Uint8Array(byteLimit);
+  const hint = document.createElement('div');
+  const meter = document.createElement('progress');
+  const status = document.createElement('span');
+  meter.max = minimum;
+  meter.setAttribute('aria-hidden', 'true');
+  status.id = `wallet-password-length-${++passwordHintId}`;
+  status.setAttribute('role', 'status');
+  input.setAttribute('aria-describedby', status.id);
+  hint.append(meter, status);
+  form.append(hint);
+
+  function update() {
+    const value = input.value;
+    let count = 0;
+    for (let i = 0; i < value.length; count++) {
+      i += value.codePointAt(i) > 0xffff ? 2 : 1;
+    }
+    const bytes = encoder.encodeInto(value, scratch);
+    wipe(scratch);
+    let problem = '';
+    if (!isWellFormed(value) || /\p{Cc}/u.test(value)) {
+      problem = 'Remove invalid or control characters';
+    } else if (count > maximum) {
+      problem = `${count} characters · Maximum ${maximum}`;
+    } else if (bytes.read < value.length) {
+      problem = `Too long · Maximum ${byteLimit} UTF-8 bytes`;
+    } else if (count < minimum) {
+      problem = `${count} of ${minimum} characters required`;
+    } else if (/^\p{White_Space}+$/u.test(value)) {
+      problem = 'Use more than just spaces';
+    }
+    meter.value = Math.min(count, minimum);
+    hint.dataset.walletPasswordLength = !problem ? 'met' : count < minimum ? 'short' : 'invalid';
+    status.textContent = problem || `Length met · ${count} of ${maximum} characters`;
+    input.setAttribute('aria-invalid', String(count > 0 && Boolean(problem)));
+    submit.disabled = Boolean(problem);
+    return !problem;
+  }
+
+  input.addEventListener('input', update);
+  input.addEventListener('change', update);
+  update();
+  return {
+    update,
+    destroy() {
+      input.removeEventListener('input', update);
+      input.removeEventListener('change', update);
+      hint.remove();
+    },
+  };
+}
+
 export function createPasswordCredentialPrompt({
   clipboard = globalThis.navigator?.clipboard,
   controller = null,
   document,
   mount = null,
   offerRememberedUnlock = true,
+  seedProfile,
   title = 'Sign in',
 }) {
   const mountNode = mount ?? document?.body;
@@ -226,6 +288,14 @@ export function createPasswordCredentialPrompt({
   passwordControl.required = true;
   appendLabelledControl(document, form, 'Username', usernameControl);
   appendLabelledControl(document, form, 'Password', passwordControl);
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  submit.dataset.walletAction = 'login';
+  submit.textContent = 'Login';
+  // Legacy password comparison uses this prompt too, with different limits.
+  const passwordLength = seedProfile === 'password-scrypt-v2'
+    ? installPasswordLength(document, form, passwordControl, submit)
+    : null;
   let rememberControl = null;
   if (controller && typeof controller === 'object') {
     rememberControl = document.createElement('input');
@@ -262,10 +332,6 @@ export function createPasswordCredentialPrompt({
     unlockRemembered.dataset.walletAction = 'unlock-remembered';
     unlockRemembered.textContent = 'Unlock remembered wallet';
   }
-  const submit = document.createElement('button');
-  submit.type = 'submit';
-  submit.dataset.walletAction = 'login';
-  submit.textContent = 'Login';
   const cancel = document.createElement('button');
   cancel.type = 'button';
   cancel.dataset.walletAction = 'cancel-login';
@@ -287,6 +353,7 @@ export function createPasswordCredentialPrompt({
     rejectPromise = reject;
   });
   const cleanupListeners = () => {
+    passwordLength?.destroy();
     form.removeEventListener?.('submit', onSubmit);
     cancel.removeEventListener?.('click', onCancel);
     unlockRemembered?.removeEventListener?.('click', onUnlockRemembered);
@@ -316,7 +383,9 @@ export function createPasswordCredentialPrompt({
   const onSubmit = (event) => {
     event?.preventDefault?.();
     if (settled || event?.isTrusted !== true) return;
+    if (passwordLength && !passwordLength.update()) return;
     settled = true;
+    submit.disabled = true;
     cleanupListeners();
     quarantineManager?.destroy?.();
     resolvePromise({ passwordControl, rememberControl, rememberStatus, usernameControl });
@@ -1166,6 +1235,7 @@ export function createWalletOriginApp(configuration) {
                 document: documentObject,
                 mount,
                 offerRememberedUnlock: !restoreFailed,
+                seedProfile: 'password-scrypt-v2',
                 title: `Sign in to ${transaction.binding.clientDisplayName}`,
                 transaction,
               });

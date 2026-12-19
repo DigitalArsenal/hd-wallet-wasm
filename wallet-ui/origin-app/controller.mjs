@@ -720,7 +720,12 @@ export class WalletOriginController {
             this.revokeNow('remembered-wallet-cleanup-failed');
             fail('DESTRUCTION_FAILED');
           }
-          try { if (rememberStatus) rememberStatus.textContent = rememberFailureStatus(error); } catch {
+          try {
+            if (rememberStatus) {
+              rememberStatus.textContent = rememberFailureStatus(error);
+              rememberStatus.dataset.rememberFailed = 'true';
+            }
+          } catch {
             // The fresh identity remains valid after complete temporary cleanup.
           }
         }
