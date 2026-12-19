@@ -220,7 +220,9 @@ try {
     page.on('pageerror', (e) => pageErrors.push(e.message));
     const cdp = await context.newCDPSession(page);
     await cdp.send('WebAuthn.enable', { enableUI: false });
-    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    let created = 0;
+    cdp.on('WebAuthn.credentialAdded', () => { created += 1; });
+    await cdp.send('WebAuthn.addVirtualAuthenticator', {
       options: {
         protocol: 'ctap2',
         transport: 'internal',
@@ -252,25 +254,51 @@ try {
         document,
         mount,
         offerRememberedUnlock: true,
+        seedProfile: 'password-scrypt-v2',
         title: 'Sign in',
       });
       const controls = await shown.promise;
       const identity = await controller.unlockPassword(controls);
       const status = controls.rememberStatus?.textContent ?? '';
       controller.revokeNow('done');
-      return { identity, status, slot: localStorage.getItem('sdn.wallet.remembered.v2') };
+      return { identity, status, slot: Boolean(localStorage.getItem('sdn.wallet.remembered.v2')) };
     });
 
     await page.locator('input[name="username"]').fill('alice_01');
+    const password = page.locator('input[name="password"]');
+    const login = page.locator('[data-wallet-action="login"]');
+    const length = page.locator('[data-wallet-password-length]');
+    check(await login.isDisabled() && (await length.innerText()).includes('0 of 12'), 'Empty password is gated');
+    await password.pressSequentially('x'.repeat(11));
+    await password.press('Enter');
+    check(await login.isDisabled() && (await length.innerText()).includes('11 of 12'), 'Short password stays in the form on Enter');
+    await password.press('x');
+    check(await login.isEnabled() && (await length.innerText()).includes('Length met'), 'Twelfth character enables Login');
+    await password.press('Backspace');
+    check(await login.isDisabled(), 'Deleting below the minimum disables Login again');
+    await password.fill('🚀'.repeat(11));
+    check(await login.isDisabled() && (await length.innerText()).includes('11 of 12'), 'Supplementary characters count once');
+    await password.fill('🚀'.repeat(64));
+    check(await login.isEnabled(), '256 UTF-8 bytes accepted');
+    await password.fill('🚀'.repeat(64) + 'x');
+    check(await login.isDisabled() && (await length.innerText()).includes('256 UTF-8 bytes'), '257 UTF-8 bytes rejected');
+    await password.fill('x'.repeat(128));
+    check(await login.isEnabled(), '128 characters accepted');
+    await password.fill('x'.repeat(129));
+    check(await login.isDisabled() && (await length.innerText()).includes('Maximum 128'), '129 characters rejected');
+    await password.fill(' '.repeat(12));
+    check(await login.isDisabled(), 'Whitespace alone is rejected');
+    await password.fill('x'.repeat(12));
+    await password.evaluate(input => { input.value = 'x'; input.form.requestSubmit(); });
+    check(await login.isDisabled() && (await length.innerText()).includes('1 of 12'), 'Submit rechecks changes without an input event');
     await page.locator('input[name="password"]').fill('Correct Horse Battery Staple!');
     await page.locator('[data-wallet-remember="prf-only"]').check();
     await page.locator('[data-wallet-action="login"]').click();
     const setupOut = await setupPromise;
-    const creds = (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials;
     check(
-      setupOut.status === 'Wallet remembered on this device.' && Boolean(setupOut.slot) && creds.length === 1 && pageErrors.length === 0,
+      setupOut.status === 'Wallet remembered on this device.' && setupOut.slot && created === 1 && pageErrors.length === 0,
       '1a real Chromium CDP CTAP2 PRF authenticator creates passkey and seals wallet',
-      { status: setupOut.status, creds: creds.length },
+      { status: setupOut.status, created },
     );
 
     // Restore from fresh controller via real Unlock remembered wallet button.
