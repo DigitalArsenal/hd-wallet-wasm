@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.0 (2026-12-20)
 
 ### EPM signing content follows EPM 1.0.13 (organization records)
 
@@ -33,6 +33,11 @@ DigitalArsenal/spacedatanetwork-stack#3255, part of #3227.
   spacedatastandards.org 802c1a639) with the SDS 1.353.0 bindings, every
   single-field change of the organization, the refusals, the shipped v2.4.0
   projection, and 2,000 random 1.0.12-shaped records against v2.4.0.
+  `--native released` (the default) verifies with the hd-wallet-wasm 2.4.0
+  module, `--native built` with this tree's `wasm/dist`. It is not part of
+  `npm test`: the release installs from the exact lock only, and the lock's
+  spacedatastandards.org predates EPM 1.0.13.
+- Only the version number changed in the native sources.
 
 ## 2.4.0 (2026-12-05)
 
