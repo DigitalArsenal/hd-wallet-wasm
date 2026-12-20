@@ -38,6 +38,16 @@
       "sha256": "ff2d58ff1caeaaf68e221bc3235f1fd3830f90966b5e53a03b6d522ace219891"
     },
     {
+      "path": "test/fixtures/sds-epm-1.0.12-signed.json",
+      "bytes": 1898,
+      "sha256": "0a2862d05c0222d1cdba49699fc78812b17909420afd938d83517bb7642302b0"
+    },
+    {
+      "path": "test/fixtures/sds-epm-1.0.13-organization-signed.json",
+      "bytes": 5529,
+      "sha256": "31c0962209879e15d6a6ae06bf394f0a6a5585dceb297f7ccc588ee5208ef5b3"
+    },
+    {
       "path": "test/fixtures/trezor-bip39-vectors.json",
       "bytes": 152400,
       "sha256": "fa3b937b7cff9c9b8ecd3aa011faeb8d6dd67993174b72326e83f4de8fdb30f8"

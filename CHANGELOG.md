@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### EPM signing content follows EPM 1.0.13 (organization records)
+
+DigitalArsenal/spacedatanetwork-stack#3255, part of #3227.
+
+- `buildEPMSigningContent` (and so `signEPMContent` and `verifyEPMSignature`)
+  projects EPM as spacedatastandards.org v1.353.0
+  `schema/EPM/CANONICAL_SERIALIZATION.md` states. Rule 8: `ORGANIZATION_ID`,
+  `WEBSITE`, `PARENT_ORGANIZATION_ID` (trimmed strings), `EXTERNAL_IDENTIFIERS`
+  (`REGISTRY`, `RECORD_ID`, `URL`), `ORGANIZATION_ROLES` (every stored element
+  by name, stored order), `ORGANIZATION_STATUS` (by name, omitted at
+  `UNSPECIFIED`), `LOGO_PROVENANCE` (`SOURCE_URL`, `RETRIEVED_AT`,
+  `SOURCE_SHA256`, `LICENSE`, `TRADEMARK_NOTE`, `ATTRIBUTION`) and
+  `CONTACT_POINTS` (`KIND` by name, omitted at `UNSPECIFIED`; `LABEL`, `EMAIL`,
+  `TELEPHONE`, `URL`, `LANGUAGE`, `SOURCE_URL`; `ADDRESS` as `EPM.ADDRESS`) are
+  inside the preimage; an empty element is dropped and an empty field omitted.
+  Rule 5: `ENTITY_TYPE` ordinal 2 is `Organization`.
+- An `ENTITY_TYPE` ordinal, `ORGANIZATION_ROLES` element, `ORGANIZATION_STATUS`
+  or `CONTACT_POINTS[].KIND` with no name in EPM 1.0.13 is refused as a record
+  from a later schema: `buildEPMSigningContent` and `signEPMContent` throw a
+  `RangeError`, `verifyEPMSignature` returns false. An unknown `ENTITY_TYPE`
+  ordinal used to be projected as `User`.
+- A record that sets none of the 1.0.13 fields projects byte for byte as
+  before, so every signature made under 1.0.12 verifies unchanged.
+- Unchanged: the trim set (ASCII whitespace), `KEY_TYPE` (an unknown ordinal
+  is omitted), `ENTITY_TYPE` labels (projected verbatim), and
+  `SIGNATURE_ALGORITHM` stays outside the preimage (stack #3234).
+- Tests: `wasm/test/epm-signing-content.e2e.mjs --deps <dir>` checks SDS's two
+  conformance vectors (`test/fixtures/sds-epm-*.json`, byte copies of
+  spacedatastandards.org 802c1a639) with the SDS 1.353.0 bindings, every
+  single-field change of the organization, the refusals, the shipped v2.4.0
+  projection, and 2,000 random 1.0.12-shaped records against v2.4.0.
+
 ## 2.4.0 (2026-12-05)
 
 ### Module-delivery key proof, statement version 2 (ML-DSA-65 session key)

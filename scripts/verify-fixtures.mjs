@@ -41,6 +41,8 @@ const INTEGRITY_PATHS = [
   'test/fixtures/sdn-publish-request-v1.json',
   'test/fixtures/sdn-remember-wallet-v2.json',
   'test/fixtures/sdn-wallet-vectors.v1.json',
+  'test/fixtures/sds-epm-1.0.12-signed.json',
+  'test/fixtures/sds-epm-1.0.13-organization-signed.json',
   'test/fixtures/trezor-bip39-vectors.json',
   'test/fixtures/trezor-bip39-vectors.source.json',
   'wallet-ui/data/common-passwords-sdn-v1.source.json',
@@ -1885,7 +1887,7 @@ try {
   verifyPublishRequest(vectors);
   verifyProtocol();
   console.log(
-    'PASS: eleven immutable fixture entries, 14/40/15 validation rows, one remembered-wallet KAT, 6+1+2 operation cases, and one publish request verified',
+    'PASS: thirteen immutable fixture entries, 14/40/15 validation rows, one remembered-wallet KAT, 6+1+2 operation cases, and one publish request verified',
   );
 } catch (error) {
   console.error(`FAIL: ${error.message}`);

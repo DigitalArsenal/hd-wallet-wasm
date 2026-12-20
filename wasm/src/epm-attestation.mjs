@@ -59,10 +59,29 @@ export function buildCanonicalPayload({
 // EPM Content Signing
 // =============================================================================
 
-// EntityType / KeyType enum labels (FlatBuffer order). The in-module verifier
-// emits these names, so we must too.
-const EPM_ENTITY_TYPE_NAMES = ['User', 'Node'];
+// Enum names in ordinal order (SDS EPM 1.0.13, spacedatastandards.org v1.353.0).
+// The preimage carries the name, never the ordinal (annex rules 5, 6 and 8).
+const EPM_ENTITY_TYPE_NAMES = ['User', 'Node', 'Organization'];
 const EPM_KEY_TYPE_NAMES = ['Signing', 'Encryption'];
+const EPM_ORGANIZATION_ROLE_NAMES = [
+  'UNSPECIFIED', 'OPERATOR', 'LAUNCH_PROVIDER', 'SATELLITE_MANUFACTURER',
+  'LAUNCH_VEHICLE_MANUFACTURER', 'COMPONENT_SUPPLIER', 'GROUND_SEGMENT', 'SSA_PROVIDER',
+  'DEFENSE_PRIME', 'DRONE_UAS', 'COUNTER_UAS', 'SOFTWARE_AUTONOMY', 'AGENCY',
+];
+const EPM_ORGANIZATION_STATUS_NAMES = ['UNSPECIFIED', 'ACTIVE', 'ACQUIRED', 'DEFUNCT'];
+const EPM_CONTACT_KIND_NAMES = [
+  'UNSPECIFIED', 'GENERAL', 'SALES', 'SUPPORT', 'PRESS', 'SECURITY', 'PROCUREMENT', 'CAREERS',
+];
+
+// An enum value this schema has no name for is from a later schema: the
+// record is refused, never projected under another name (annex rules 5, 8).
+// verifyEPMSignature returns false for it; building or signing content throws.
+class EPMUnknownEnumError extends RangeError {}
+
+// Schema UPPER_SNAKE key, else its lowercase form.
+function epmField(obj, key) {
+  return obj[key] ?? obj[key.toLowerCase()];
+}
 
 // Whitespace set trimmed by the Go/C++ canonicalizer: space, tab, NL, CR, VT, FF.
 // (Deliberately NOT JS \s, which also strips NBSP/U+2028/etc. and would diverge.)
@@ -93,6 +112,93 @@ function epmEnumName(value, names) {
   return value; // already a label, or undefined
 }
 
+// The name of an ordinal or label; an ordinal or label with no name is refused.
+function epmKnownEnumName(value, names, what) {
+  let name;
+  if (typeof value === 'number') name = Number.isInteger(value) ? names[value] : undefined;
+  else if (typeof value === 'string') name = names.includes(value) ? value : undefined;
+  else throw new TypeError(`EPM ${what} must be an enum ordinal or name`);
+  if (name === undefined) {
+    throw new EPMUnknownEnumError(
+      `EPM ${what} ${JSON.stringify(value)} has no name in EPM 1.0.13: a record from a later schema is refused`,
+    );
+  }
+  return name;
+}
+
+// A vector field: absent is empty; anything but an array is a caller error.
+function epmList(value, what) {
+  if (value == null) return [];
+  if (Array.isArray(value) || ArrayBuffer.isView(value)) return Array.from(value);
+  throw new TypeError(`EPM ${what} must be an array`);
+}
+
+// EPM.ADDRESS, and CONTACT_POINTS[].ADDRESS projected exactly as it (rule 8).
+function epmAddAddress(obj, key, addr) {
+  if (!addr || typeof addr !== 'object') return;
+  const a = {};
+  for (const k of ['COUNTRY', 'REGION', 'LOCALITY', 'POSTAL_CODE', 'STREET', 'POST_OFFICE_BOX_NUMBER']) {
+    epmAddStr(a, k, epmField(addr, k));
+  }
+  if (Object.keys(a).length) obj[key] = a;
+}
+
+// A vector of tables: each element projected, an element empty after
+// projection dropped, the array omitted when empty (rule 8).
+function epmAddObjArray(obj, key, values, project) {
+  const arr = [];
+  for (const v of epmList(values, key)) {
+    if (!v || typeof v !== 'object') continue;
+    const e = project(v);
+    if (Object.keys(e).length) arr.push(e);
+  }
+  if (arr.length) obj[key] = arr;
+}
+
+// The fields EPM 1.0.13 appends, each inside the preimage as the annex's rule
+// 8 states. A record that sets none of them projects exactly as before.
+function epmAddOrganizationFields(content, epm) {
+  const g = (k) => epmField(epm, k);
+  epmAddStr(content, 'ORGANIZATION_ID', g('ORGANIZATION_ID'));
+  epmAddStr(content, 'WEBSITE', g('WEBSITE'));
+  epmAddObjArray(content, 'EXTERNAL_IDENTIFIERS', g('EXTERNAL_IDENTIFIERS'), (x) => {
+    const e = {};
+    for (const k of ['REGISTRY', 'RECORD_ID', 'URL']) epmAddStr(e, k, epmField(x, k));
+    return e;
+  });
+  // Every stored role by name, in stored order.
+  const roles = epmList(g('ORGANIZATION_ROLES'), 'ORGANIZATION_ROLES').map((r) =>
+    epmKnownEnumName(r, EPM_ORGANIZATION_ROLE_NAMES, 'ORGANIZATION_ROLES element'));
+  if (roles.length) content.ORGANIZATION_ROLES = roles;
+  epmAddStr(content, 'PARENT_ORGANIZATION_ID', g('PARENT_ORGANIZATION_ID'));
+  // Omitted at UNSPECIFIED: ordinal 0 is the wire default, the same as absent.
+  const status = g('ORGANIZATION_STATUS');
+  if (status != null) {
+    const name = epmKnownEnumName(status, EPM_ORGANIZATION_STATUS_NAMES, 'ORGANIZATION_STATUS');
+    if (name !== 'UNSPECIFIED') content.ORGANIZATION_STATUS = name;
+  }
+  const logo = g('LOGO_PROVENANCE');
+  if (logo != null) {
+    if (typeof logo !== 'object') throw new TypeError('EPM LOGO_PROVENANCE must be an object');
+    const l = {};
+    for (const k of ['SOURCE_URL', 'RETRIEVED_AT', 'SOURCE_SHA256', 'LICENSE', 'TRADEMARK_NOTE', 'ATTRIBUTION']) {
+      epmAddStr(l, k, epmField(logo, k));
+    }
+    if (Object.keys(l).length) content.LOGO_PROVENANCE = l;
+  }
+  epmAddObjArray(content, 'CONTACT_POINTS', g('CONTACT_POINTS'), (x) => {
+    const e = {};
+    const kind = epmField(x, 'KIND');
+    if (kind != null) {
+      const name = epmKnownEnumName(kind, EPM_CONTACT_KIND_NAMES, 'CONTACT_POINTS[].KIND');
+      if (name !== 'UNSPECIFIED') e.KIND = name;
+    }
+    for (const k of ['LABEL', 'EMAIL', 'TELEPHONE', 'URL', 'LANGUAGE', 'SOURCE_URL']) epmAddStr(e, k, epmField(x, k));
+    epmAddAddress(e, 'ADDRESS', epmField(x, 'ADDRESS'));
+    return e;
+  });
+}
+
 /**
  * RFC 8785 (JCS) canonicalization: recursively sort object keys by UTF-16 code
  * units, then ECMAScript JSON.stringify (minimal escaping, no HTML escaping of
@@ -114,20 +220,29 @@ function epmJcsCanonicalize(value) {
 }
 
 /**
- * Build the canonical EPM signing content. Byte-identical to the in-module
- * verifier (common/epm BuildSigningContent + common/jcs Canonicalize), so a
- * wallet signature over this content verifies isomorphically in the browser and
- * on wasmedge. Mirrors the field set/rules exactly: trim + omit-empty strings,
- * enum-label ENTITY_TYPE (always) / KEY_TYPE (Signing|Encryption only), nested
- * ADDRESS, all public CryptoKey fields in KEYS, CHAIN_PROOFS arrays,
- * SIGNATURE_TIMESTAMP (integer, when nonzero), and SIGNATURE excluded.
+ * Build the canonical EPM signing content: the JCS projection of
+ * spacedatastandards.org schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.13.
+ * Byte-identical to the in-module verifier (common/epm BuildSigningContent +
+ * common/jcs Canonicalize), so a wallet signature over this content verifies
+ * isomorphically in the browser and on wasmedge. Field set/rules: trim +
+ * omit-empty strings, enum-label ENTITY_TYPE (always) / KEY_TYPE
+ * (Signing|Encryption only), nested ADDRESS, all public CryptoKey fields in
+ * KEYS, CHAIN_PROOFS arrays, SIGNATURE_TIMESTAMP (integer, when nonzero),
+ * SIGNATURE excluded, and the EPM 1.0.13 organization fields of rule 8
+ * (ORGANIZATION_ID, WEBSITE, EXTERNAL_IDENTIFIERS, ORGANIZATION_ROLES,
+ * PARENT_ORGANIZATION_ID, ORGANIZATION_STATUS, LOGO_PROVENANCE, CONTACT_POINTS).
+ * A record that sets none of the 1.0.13 fields projects exactly as before.
+ *
+ * Throws a RangeError for an ENTITY_TYPE ordinal, ORGANIZATION_ROLES element,
+ * ORGANIZATION_STATUS or CONTACT_POINTS[].KIND with no name in EPM 1.0.13 (a
+ * record from a later schema), and a TypeError for a value of the wrong type.
  *
  * @param {Object} epm - EPM fields as a plain object (schema UPPER_SNAKE keys;
- *   ENTITY_TYPE/KEY_TYPE may be enum index or label)
+ *   enum fields may be enum index or label)
  * @returns {Uint8Array} UTF-8 encoded canonical (JCS) representation
  */
 export function buildEPMSigningContent(epm) {
-  const g = (k) => epm[k] ?? epm[k.toLowerCase()];
+  const g = (k) => epmField(epm, k);
   const content = {};
 
   epmAddStr(content, 'DN', g('DN'));
@@ -145,18 +260,7 @@ export function buildEPMSigningContent(epm) {
   // the name it pictures, as SDN's Go signer and the modules' C++ projection do.
   epmAddStr(content, 'PHOTO', g('PHOTO'));
 
-  const addr = g('ADDRESS');
-  if (addr && typeof addr === 'object') {
-    const a = {};
-    const ag = (k) => addr[k] ?? addr[k.toLowerCase()];
-    epmAddStr(a, 'COUNTRY', ag('COUNTRY'));
-    epmAddStr(a, 'REGION', ag('REGION'));
-    epmAddStr(a, 'LOCALITY', ag('LOCALITY'));
-    epmAddStr(a, 'POSTAL_CODE', ag('POSTAL_CODE'));
-    epmAddStr(a, 'STREET', ag('STREET'));
-    epmAddStr(a, 'POST_OFFICE_BOX_NUMBER', ag('POST_OFFICE_BOX_NUMBER'));
-    if (Object.keys(a).length) content.ADDRESS = a;
-  }
+  epmAddAddress(content, 'ADDRESS', g('ADDRESS'));
 
   epmAddStrArray(content, 'ALTERNATE_NAMES', g('ALTERNATE_NAMES'));
 
@@ -166,7 +270,7 @@ export function buildEPMSigningContent(epm) {
     for (const k of keys) {
       if (!k || typeof k !== 'object') continue;
       const e = {};
-      const kg = (kk) => k[kk] ?? k[kk.toLowerCase()];
+      const kg = (kk) => epmField(k, kk);
       epmAddStr(e, 'PUBLIC_KEY', kg('PUBLIC_KEY'));
       epmAddStr(e, 'XPUB', kg('XPUB'));
       epmAddStr(e, 'ADDRESS_TYPE', kg('ADDRESS_TYPE'));
@@ -183,10 +287,13 @@ export function buildEPMSigningContent(epm) {
 
   epmAddStrArray(content, 'MULTIFORMAT_ADDRESS', g('MULTIFORMAT_ADDRESS'));
 
-  // ENTITY_TYPE: always present, verbatim enum label (default User, the FB default).
+  // ENTITY_TYPE: always present (rule 5). Absent is the FlatBuffer default,
+  // User; an ordinal is projected as its name, and one with no name is
+  // refused, never projected as User. A label is projected verbatim.
   const etRaw = g('ENTITY_TYPE');
-  const et = etRaw == null ? EPM_ENTITY_TYPE_NAMES[0] : epmEnumName(etRaw, EPM_ENTITY_TYPE_NAMES);
-  content.ENTITY_TYPE = typeof et === 'string' ? et : EPM_ENTITY_TYPE_NAMES[0];
+  if (etRaw == null) content.ENTITY_TYPE = EPM_ENTITY_TYPE_NAMES[0];
+  else if (typeof etRaw === 'string') content.ENTITY_TYPE = etRaw;
+  else content.ENTITY_TYPE = epmKnownEnumName(etRaw, EPM_ENTITY_TYPE_NAMES, 'ENTITY_TYPE');
 
   const ts = g('SIGNATURE_TIMESTAMP');
   const tsNum = Number(ts);
@@ -200,7 +307,7 @@ export function buildEPMSigningContent(epm) {
     for (const p of proofs) {
       if (!p || typeof p !== 'object') continue;
       const e = {};
-      const pg = (kk) => p[kk] ?? p[kk.toLowerCase()];
+      const pg = (kk) => epmField(p, kk);
       epmAddStr(e, 'CHAIN', pg('CHAIN'));
       epmAddStr(e, 'ADDRESS', pg('ADDRESS'));
       epmAddStr(e, 'PUBLIC_KEY', pg('PUBLIC_KEY'));
@@ -213,6 +320,8 @@ export function buildEPMSigningContent(epm) {
     }
     if (arr.length) content.CHAIN_PROOFS = arr;
   }
+
+  epmAddOrganizationFields(content, epm);
 
   return new TextEncoder().encode(epmJcsCanonicalize(content));
 }
@@ -333,7 +442,8 @@ export function signEPMContent(wallet, epm, privateKey, options = {}) {
  * else infers from the public key length (32 = ed25519; 33/65 = secp256k1).
  * secp256k1 must be a strict DER ECDSA signature over SHA-256 of the canonical
  * content (hashed once), matching signEPMContent and the Go/C++ verifiers; a
- * signature over SHA-256(SHA-256(content)) does not verify.
+ * signature over SHA-256(SHA-256(content)) does not verify. A record with an
+ * enum value EPM 1.0.13 has no name for (a later schema) is refused: false.
  *
  * @param {Object} wallet - Initialized HDWalletModule
  * @param {Object} epm - Full EPM object including SIGNATURE and SIGNATURE_TIMESTAMP
@@ -345,7 +455,13 @@ export function verifyEPMSignature(wallet, epm, publicKey, options = {}) {
   const sigHex = epm.SIGNATURE || epm.signature;
   if (!sigHex) return false;
 
-  const content = buildEPMSigningContent(epm);
+  let content;
+  try {
+    content = buildEPMSigningContent(epm);
+  } catch (error) {
+    if (error instanceof EPMUnknownEnumError) return false;
+    throw error;
+  }
   const sig = hexOrNull(wallet, sigHex);
   if (sig === null) return false;
   const curve = String(
