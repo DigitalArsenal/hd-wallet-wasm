@@ -19,17 +19,22 @@
 //      rejects the organization vector and accepts the 1.0.12 one: this test can fail;
 //   6. a record that sets none of the 1.0.13 fields projects byte for byte as v2.4.0 did
 //      (seeded random records, through the bindings and as plain objects).
-// Signatures are checked by node:crypto (RFC 8032) and by verifyEPMSignature with the wallet's
-// native module from the released hd-wallet-wasm 2.4.0 package; no native source differs from
-// v2.4.0 (checked below), so that module is this tree's native code.
+// Signatures are checked by node:crypto (RFC 8032) and by verifyEPMSignature with a wallet
+// native module, one of two:
+//   --native released (the default): the released hd-wallet-wasm 2.4.0 package's module; this
+//     asserts no native source differs from v2.4.0 but the version number, so that module is
+//     this tree's native code;
+//   --native built: this tree's own wasm/dist, from npm run build:release; this asserts the
+//     module reports this tree's version (include/hd_wallet/config.h = wasm/package.json).
 //
-// usage: node wasm/test/epm-signing-content.e2e.mjs --deps <dir>
+// usage: node wasm/test/epm-signing-content.e2e.mjs --deps <dir> [--native released|built]
 //   <dir>/node_modules holds spacedatastandards.org 1.353.0 (this reads its package.json and
-//   lib/js/EPM), flatbuffers and hd-wallet-wasm 2.4.0, put there beforehand: either
-//   npm install --ignore-scripts spacedatastandards.org@1.353.0 hd-wallet-wasm@2.4.0, or, to keep
-//   the 349 MB package off a full disk, npm pack each of them and extract
-//   package/package.json and package/lib/js/EPM of the SDS tarball only.
-//   This test reads them and fetches nothing.
+//   lib/js/EPM), flatbuffers and, for --native released, hd-wallet-wasm 2.4.0, put there
+//   beforehand: either npm install --ignore-scripts spacedatastandards.org@1.353.0
+//   hd-wallet-wasm@2.4.0, or, to keep the 349 MB package off a full disk, npm pack each of them
+//   and extract package/package.json and package/lib/js/EPM of the SDS tarball only.
+//   This test reads them and fetches nothing. It is not part of npm test: the release installs
+//   from the exact lock only, and the lock's spacedatastandards.org predates EPM 1.0.13.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -42,8 +47,10 @@ import { parseArgs } from 'node:util';
 import { buildEPMSigningContent, signEPMContent, verifyEPMSignature } from '../src/epm-attestation.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const { values: args } = parseArgs({ options: { deps: { type: 'string' } } });
-if (!args.deps) throw new Error('usage: node wasm/test/epm-signing-content.e2e.mjs --deps <dir with node_modules>');
+const { values: args } = parseArgs({ options: { deps: { type: 'string' }, native: { type: 'string', default: 'released' } } });
+if (!args.deps || !['released', 'built'].includes(args.native)) {
+  throw new Error('usage: node wasm/test/epm-signing-content.e2e.mjs --deps <dir with node_modules> [--native released|built]');
+}
 const modules = path.resolve(args.deps, 'node_modules');
 const SHIPPED = 'v2.4.0';
 const SDS_VERSION = '1.353.0';
@@ -59,15 +66,33 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hdw-epm-1013-'));
 try {
   // ---- Inputs: the bindings, the released native module, the shipped projection.
   assert.equal(version('spacedatastandards.org'), SDS_VERSION, `spacedatastandards.org ${SDS_VERSION} in ${modules}`);
-  assert.equal(version('hd-wallet-wasm'), '2.4.0', `hd-wallet-wasm 2.4.0 in ${modules}`);
-  const nativeSources = ['src', 'include', 'wasi', 'cmake', 'CMakeLists.txt', 'openssl-fips'];
-  assert.equal(git('diff', '--name-only', SHIPPED, '--', ...nativeSources).trim(), '',
-    `no native source differs from ${SHIPPED}: the 2.4.0 module is this tree's native code`);
+  let runtime;
+  let nativeLabel;
+  if (args.native === 'released') {
+    assert.equal(version('hd-wallet-wasm'), '2.4.0', `hd-wallet-wasm 2.4.0 in ${modules}`);
+    // A release bumps the version number in CMakeLists.txt and config.h; nothing else may differ.
+    const nativeSources = ['src', 'include', 'wasi', 'cmake', 'CMakeLists.txt', 'openssl-fips'];
+    const changed = git('diff', '-U0', SHIPPED, '--', ...nativeSources).split('\n')
+      .filter((line) => /^[-+](?![-+]{2} )/.test(line));
+    assert.deepEqual(changed.filter((line) => !/^[-+](set\(|#define )HD_WALLET_VERSION_(MAJOR|MINOR|PATCH|STRING)\b/.test(line)), [],
+      `no native source differs from ${SHIPPED} but its version number: the 2.4.0 module is this tree's native code`);
+    runtime = path.join(modules, 'hd-wallet-wasm/dist/runtime/index.mjs');
+    nativeLabel = `hd-wallet-wasm ${version('hd-wallet-wasm')} = ${SHIPPED} sources`;
+  } else {
+    runtime = path.join(repo, 'wasm/dist/runtime/index.mjs');
+    assert.ok(fs.existsSync(runtime), `${runtime}: run npm run build:release first`);
+    nativeLabel = `this tree's build, wasm/dist`;
+  }
   const fb = await load(path.join(modules, 'flatbuffers/js/flatbuffers.js'));
   const E = await load(path.join(modules, 'spacedatastandards.org/lib/js/EPM/main.js'));
   assert.equal(E.EntityType.Organization, 2, 'the bindings are EPM 1.0.13');
-  const { default: init } = await load(path.join(modules, 'hd-wallet-wasm/dist/runtime/index.mjs'));
+  const { default: init } = await load(runtime);
   const wallet = await init();
+  if (args.native === 'built') {
+    const treeVersion = JSON.parse(fs.readFileSync(path.join(repo, 'wasm/package.json'), 'utf8')).version;
+    assert.equal(wallet.getVersion(), treeVersion, `the built module is this tree's ${treeVersion}`);
+    nativeLabel += ` ${wallet.getVersion()}`;
+  }
   const shippedFile = path.join(tmp, 'epm-attestation-v2.4.0.mjs');
   fs.writeFileSync(shippedFile, git('show', `${SHIPPED}:wasm/src/epm-attestation.mjs`));
   const shipped = await load(shippedFile);
@@ -327,7 +352,7 @@ try {
   }
 
   console.log(`PASS: wallet EPM signing content follows EPM 1.0.13 (spacedatastandards.org ${version('spacedatastandards.org')} bindings, `
-    + `native module hd-wallet-wasm ${version('hd-wallet-wasm')} = ${SHIPPED} sources): the 1.0.12 and organization vectors are their `
+    + `native module ${nativeLabel}): the 1.0.12 and organization vectors are their `
     + `preimages and verify (node:crypto and verifyEPMSignature); signEPMContent signs the organization fields; ${tampers.length} single-field `
     + `changes each break verification; ${omissions.length} rule-8 omission and trim cases project as the annex states; ${unknown.length} unknown ordinals and 3 unknown labels refused (verify false, build and sign throw); `
     + `${SHIPPED} projects Organization as User, rejects the organization vector and accepts the 1.0.12 one; ${RANDOM} random 1.0.12-shaped `
