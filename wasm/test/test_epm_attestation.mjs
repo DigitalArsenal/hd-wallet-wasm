@@ -216,7 +216,89 @@ test('EPM JCS Rule 9: 1.0.14 fields project inside preimage and omit defaults', 
       KEYS: [{ PUBLIC_KEY: 'aa', KEY_TYPE: 'Signing', KEY_ROLE: 99 }],
     });
   } catch (err) {
-    threw = err instanceof RangeError && /EPM 1\.0\.14/.test(err.message);
+    threw = err instanceof RangeError && /EPM 1\.0\.15/.test(err.message);
   }
   assertEqual(threw, true, 'unknown KEYS[].KEY_ROLE ordinal refused');
+});
+
+// EPM 1.0.15 Rule 10 (#3233 / #1959): ORGANIZATION_SIZE and FOUNDING are signed
+// when present/non-empty and omitted when absent/empty/default so pre-1.0.15
+// records keep byte-identical preimages.
+test('EPM JCS Rule 10: 1.0.15 ORGANIZATION_SIZE and FOUNDING project inside preimage and omit defaults', () => {
+  const epm = {
+    ENTITY_TYPE: 'Organization',
+    ORGANIZATION_ID: 'org-example-01',
+    ORGANIZATION_SIZE: {
+      TIER: 3, // SMALL
+      BASIS: 1, // EMPLOYEES
+      BASIS_VALUE: 420n,
+      STATED_VALUE: '  420 employees  ',
+      AS_OF: ' 2026-06-30 ',
+      SOURCE_URL: 'https://example.com/about',
+      RETRIEVED_AT: '2026-12-21T05:00:00Z',
+    },
+    FOUNDING: {
+      YEAR: 2018,
+      STATED_VALUE: ' 2018-04-12 ',
+      SOURCE_URL: 'https://example.com/registry',
+      RETRIEVED_AT: '2026-12-21T05:00:00Z',
+    },
+  };
+  const expect =
+    '{"ENTITY_TYPE":"Organization",' +
+    '"FOUNDING":{"RETRIEVED_AT":"2026-12-21T05:00:00Z","SOURCE_URL":"https://example.com/registry",' +
+    '"STATED_VALUE":"2018-04-12","YEAR":2018},' +
+    '"ORGANIZATION_ID":"org-example-01",' +
+    '"ORGANIZATION_SIZE":{"AS_OF":"2026-06-30","BASIS":"EMPLOYEES","BASIS_VALUE":420,' +
+    '"RETRIEVED_AT":"2026-12-21T05:00:00Z","SOURCE_URL":"https://example.com/about",' +
+    '"STATED_VALUE":"420 employees","TIER":"SMALL"}}';
+  assertEqual(decode(buildEPMSigningContent(epm)), expect, 'Rule 10 canonical JCS projection');
+
+  // Enum labels project identically to ordinals.
+  const labelled = {
+    ...epm,
+    ORGANIZATION_SIZE: { ...epm.ORGANIZATION_SIZE, TIER: 'SMALL', BASIS: 'EMPLOYEES' },
+  };
+  assertEqual(decode(buildEPMSigningContent(labelled)), expect, 'Rule 10 enum labels match ordinals');
+
+  // Empty/default ORGANIZATION_SIZE and FOUNDING omit cleanly.
+  const defaultsOnly = {
+    ENTITY_TYPE: 'Organization',
+    ORGANIZATION_ID: 'org-example-01',
+    ORGANIZATION_SIZE: {
+      TIER: 0,
+      BASIS: 'UNSPECIFIED',
+      BASIS_VALUE: 0n,
+      STATED_VALUE: '  ',
+      AS_OF: '',
+      SOURCE_URL: '\t',
+      RETRIEVED_AT: '',
+    },
+    FOUNDING: {
+      YEAR: 0,
+      STATED_VALUE: ' ',
+      SOURCE_URL: '',
+      RETRIEVED_AT: '\n',
+    },
+  };
+  assertEqual(
+    decode(buildEPMSigningContent(defaultsOnly)),
+    '{"ENTITY_TYPE":"Organization","ORGANIZATION_ID":"org-example-01"}',
+    'Rule 10 empty/default tables omitted',
+  );
+
+  for (const [label, bad] of [
+    ['unknown TIER ordinal', { ENTITY_TYPE: 'Organization', ORGANIZATION_SIZE: { TIER: 99 } }],
+    ['unknown TIER label', { ENTITY_TYPE: 'Organization', ORGANIZATION_SIZE: { TIER: 'MEGA' } }],
+    ['unknown BASIS ordinal', { ENTITY_TYPE: 'Organization', ORGANIZATION_SIZE: { BASIS: 99 } }],
+    ['unknown BASIS label', { ENTITY_TYPE: 'Organization', ORGANIZATION_SIZE: { BASIS: 'PATENTS' } }],
+  ]) {
+    let refused = false;
+    try {
+      buildEPMSigningContent(bad);
+    } catch (err) {
+      refused = err instanceof RangeError && /EPM 1\.0\.15/.test(err.message);
+    }
+    assertEqual(refused, true, `${label} refused`);
+  }
 });

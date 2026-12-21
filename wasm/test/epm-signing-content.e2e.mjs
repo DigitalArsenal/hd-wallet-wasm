@@ -53,7 +53,7 @@ if (!args.deps || !['released', 'built'].includes(args.native)) {
 }
 const modules = path.resolve(args.deps, 'node_modules');
 const SHIPPED = 'v2.4.0';
-const SDS_VERSION = '1.353.0';
+const SDS_VERSION = '1.364.0';
 const ORG_FIELDS = ['ORGANIZATION_ID', 'WEBSITE', 'EXTERNAL_IDENTIFIERS', 'ORGANIZATION_ROLES', 'PARENT_ORGANIZATION_ID',
   'ORGANIZATION_STATUS', 'LOGO_PROVENANCE', 'CONTACT_POINTS'];
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
@@ -279,7 +279,7 @@ try {
   assert.ok(walletVerifies(verifyEPMSignature, decode(encode(padded)), v13.public_key_hex), 'whitespace around the organization strings is not signed content');
 
   // ---- 4. An ordinal with no name is refused, never projected under another name.
-  const refused = /has no name in EPM 1\.0\.14: a record from a later schema is refused/;
+  const refused = /has no name in EPM 1\.0\.15: a record from a later schema is refused/;
   const unknown = [
     ['ENTITY_TYPE 3', (o) => { o.ENTITY_TYPE = 3; }], ['ENTITY_TYPE -1', (o) => { o.ENTITY_TYPE = -1; }],
     ['ORGANIZATION_ROLES element 13', (o) => { o.ORGANIZATION_ROLES.push(13); }], ['ORGANIZATION_ROLES element 127', (o) => { o.ORGANIZATION_ROLES[0] = 127; }],
@@ -425,7 +425,113 @@ try {
     'Rule 9 unknown KEY_ROLE label returns false in verifyEPMSignature',
   );
 
-  console.log(`PASS: wallet EPM signing content follows EPM 1.0.14 (rules 1–9, spacedatastandards.org ${version('spacedatastandards.org')} bindings, `
+  // ---- 8. EPM 1.0.15 Rule 10 (#3233 / #1959): ORGANIZATION_SIZE and FOUNDING decoded
+  // through real SDS 1.364.0 FlatBuffer bindings are signed when present/non-empty,
+  // omit cleanly when empty/default, fail verification on tampering any of the 11
+  // subfields, and refuse unknown epmSizeTier / epmSizeBasis ordinals and labels.
+  const r10Base = decode(orgBytes);
+  r10Base.SIGNATURE = null;
+  r10Base.ORGANIZATION_SIZE = Object.assign(new E.EPMOrganizationSizeT(), {
+    TIER: E.epmSizeTier.SMALL,
+    BASIS: E.epmSizeBasis.EMPLOYEES,
+    BASIS_VALUE: 420n,
+    STATED_VALUE: '420 employees',
+    AS_OF: '2026-06-30',
+    SOURCE_URL: 'https://example.com/about/facts',
+    RETRIEVED_AT: '2026-12-21T05:00:00Z',
+  });
+  r10Base.FOUNDING = Object.assign(new E.EPMFoundingT(), {
+    YEAR: 2018,
+    STATED_VALUE: '2018-04-12',
+    SOURCE_URL: 'https://example.com/registry/entity-420',
+    RETRIEVED_AT: '2026-12-21T05:00:00Z',
+  });
+  const r10Sig = signEPMContent(wallet, r10Base, seed);
+  r10Base.SIGNATURE = r10Sig.signature;
+  r10Base.SIGNATURE_TIMESTAMP = BigInt(r10Sig.timestamp);
+  const r10Bytes = encode(r10Base);
+  const r10Record = decode(r10Bytes);
+  const r10Projected = JSON.parse(text(buildEPMSigningContent(r10Record)));
+  assert.deepEqual(r10Projected.ORGANIZATION_SIZE, {
+    AS_OF: '2026-06-30',
+    BASIS: 'EMPLOYEES',
+    BASIS_VALUE: 420,
+    RETRIEVED_AT: '2026-12-21T05:00:00Z',
+    SOURCE_URL: 'https://example.com/about/facts',
+    STATED_VALUE: '420 employees',
+    TIER: 'SMALL',
+  });
+  assert.deepEqual(r10Projected.FOUNDING, {
+    RETRIEVED_AT: '2026-12-21T05:00:00Z',
+    SOURCE_URL: 'https://example.com/registry/entity-420',
+    STATED_VALUE: '2018-04-12',
+    YEAR: 2018,
+  });
+  assert.ok(walletVerifies(verifyEPMSignature, r10Record, testKeyHex), 'Rule 10 signed EPM verifies');
+  assert.ok(nodeVerifies(buildEPMSigningContent(r10Record), r10Record, testKeyHex), 'Rule 10 signed EPM verifies in node:crypto');
+
+  // Empty/default ORGANIZATION_SIZE and FOUNDING tables omit cleanly without altering pre-1.0.15 preimage.
+  const orgWithEmptyR10 = decode(orgBytes);
+  orgWithEmptyR10.ORGANIZATION_SIZE = Object.assign(new E.EPMOrganizationSizeT(), {
+    TIER: E.epmSizeTier.UNSPECIFIED,
+    BASIS: E.epmSizeBasis.UNSPECIFIED,
+    BASIS_VALUE: 0n,
+    STATED_VALUE: '  ',
+    AS_OF: '',
+    SOURCE_URL: '\t',
+    RETRIEVED_AT: '',
+  });
+  orgWithEmptyR10.FOUNDING = Object.assign(new E.EPMFoundingT(), {
+    YEAR: 0,
+    STATED_VALUE: ' ',
+    SOURCE_URL: '',
+    RETRIEVED_AT: '\n',
+  });
+  assert.equal(text(buildEPMSigningContent(decode(encode(orgWithEmptyR10)))), v13.preimage, 'empty/default Rule 10 tables omit cleanly');
+
+  const rule10Tampers = [
+    ['ORGANIZATION_SIZE.TIER', (o) => { o.ORGANIZATION_SIZE.TIER = E.epmSizeTier.PRIME; }],
+    ['ORGANIZATION_SIZE.BASIS', (o) => { o.ORGANIZATION_SIZE.BASIS = E.epmSizeBasis.LAUNCHES; }],
+    ['ORGANIZATION_SIZE.BASIS_VALUE', (o) => { o.ORGANIZATION_SIZE.BASIS_VALUE = 421n; }],
+    ['ORGANIZATION_SIZE.STATED_VALUE', (o) => { o.ORGANIZATION_SIZE.STATED_VALUE = '4200 employees'; }],
+    ['ORGANIZATION_SIZE.AS_OF', (o) => { o.ORGANIZATION_SIZE.AS_OF = '2026-07-01'; }],
+    ['ORGANIZATION_SIZE.SOURCE_URL', (o) => { o.ORGANIZATION_SIZE.SOURCE_URL = 'https://evil.example.net/facts'; }],
+    ['ORGANIZATION_SIZE.RETRIEVED_AT', (o) => { o.ORGANIZATION_SIZE.RETRIEVED_AT = '2026-12-21T06:00:00Z'; }],
+    ['FOUNDING.YEAR', (o) => { o.FOUNDING.YEAR = 2019; }],
+    ['FOUNDING.STATED_VALUE', (o) => { o.FOUNDING.STATED_VALUE = '2019-04-12'; }],
+    ['FOUNDING.SOURCE_URL', (o) => { o.FOUNDING.SOURCE_URL = 'https://evil.example.net/registry'; }],
+    ['FOUNDING.RETRIEVED_AT', (o) => { o.FOUNDING.RETRIEVED_AT = '2026-12-21T06:00:00Z'; }],
+  ];
+  for (const [field, mutate] of rule10Tampers) {
+    const o = decode(r10Bytes);
+    mutate(o);
+    const mutated = decode(encode(o));
+    assert.equal(walletVerifies(verifyEPMSignature, mutated, testKeyHex), false, `Rule 10 tamper ${field} rejected`);
+    assert.equal(nodeVerifies(buildEPMSigningContent(mutated), mutated, testKeyHex), false, `Rule 10 tamper ${field} rejected by node:crypto`);
+  }
+
+  for (const [label, mutate] of [
+    ['ORGANIZATION_SIZE.TIER 99', (o) => { o.ORGANIZATION_SIZE.TIER = 99; }],
+    ['ORGANIZATION_SIZE.BASIS 99', (o) => { o.ORGANIZATION_SIZE.BASIS = 99; }],
+  ]) {
+    const o = decode(r10Bytes);
+    mutate(o);
+    const bad = decode(encode(o));
+    assert.throws(() => buildEPMSigningContent(bad), (e) => e instanceof RangeError && refused.test(e.message), `Rule 10 ${label} refused`);
+    assert.equal(walletVerifies(verifyEPMSignature, bad, testKeyHex), false, `Rule 10 ${label} returns false in verifyEPMSignature`);
+  }
+  assert.throws(
+    () => buildEPMSigningContent({ ENTITY_TYPE: 'Organization', ORGANIZATION_SIZE: { TIER: 'MEGA' } }),
+    (e) => e instanceof RangeError && refused.test(e.message),
+    'Rule 10 unknown TIER label refused',
+  );
+  assert.throws(
+    () => buildEPMSigningContent({ ENTITY_TYPE: 'Organization', ORGANIZATION_SIZE: { BASIS: 'PATENTS' } }),
+    (e) => e instanceof RangeError && refused.test(e.message),
+    'Rule 10 unknown BASIS label refused',
+  );
+
+  console.log(`PASS: wallet EPM signing content follows EPM 1.0.15 (rules 1–10, spacedatastandards.org ${version('spacedatastandards.org')} bindings, `
     + `native module ${nativeLabel}): the 1.0.12 and organization vectors are their `
     + `preimages and verify (node:crypto and verifyEPMSignature); signEPMContent signs the organization fields; ${tampers.length} single-field `
     + `changes each break verification; ${omissions.length} rule-8 omission and trim cases project as the annex states; ${unknown.length} unknown ordinals and 3 unknown labels refused (verify false, build and sign throw); `

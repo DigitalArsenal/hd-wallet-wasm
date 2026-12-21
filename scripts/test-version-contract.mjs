@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const expectedVersion = '2.6.0';
+const expectedVersion = '2.6.1';
 const [expectedVersionMajor, expectedVersionMinor, expectedVersionPatch] = expectedVersion
   .split('.')
   .map(Number);
@@ -84,7 +84,7 @@ const expectedWorkspaceLockMetadata = {
       flatbuffers: '^25.9.23',
       'flatc-wasm': '^26.1.32',
       qrcode: '^1.5.3',
-      'spacedatastandards.org': '^1.93.3',
+      'spacedatastandards.org': '1.364.0',
       'vcard-cryptoperson': '^1.1.11',
       vite: '^5.0.0',
       vitest: '^4.0.18',
