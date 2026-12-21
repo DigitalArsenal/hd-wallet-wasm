@@ -7,7 +7,7 @@ canonical EPM attestations.
 ## Install
 
 ```sh
-npm install hd-wallet-wasm@2.5.0
+npm install hd-wallet-wasm@2.6.0
 ```
 
 Use the package through a standards-compliant ESM bundler or from an installed

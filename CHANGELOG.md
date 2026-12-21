@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.6.0 (2026-12-21)
+
+### EPM signing content follows EPM 1.0.14 Rule 9
+
+DigitalArsenal/spacedatanetwork-stack#3234, part of #3355 / #3356.
+
+- `buildEPMSigningContent` (and so `signEPMContent` and `verifyEPMSignature`)
+  projects EPM as spacedatastandards.org v1.363.0
+  `schema/EPM/CANONICAL_SERIALIZATION.md` Rule 9 states:
+  `SIGNATURE_ALGORITHM` (trimmed string, omitted when empty),
+  `DOMAIN_PROOFS[]` (`DOMAINS`, `PUBLIC_KEY`, `KEY_PATH`, `SIGNATURE`,
+  `SIGNED_PAYLOAD`, `ALGORITHM`, `ENCODING`; deprecated `DNS_DOMAIN` never
+  projected), `KEYS[].KEY_ROLE` (enum name, omitted at `UNSPECIFIED`, unknown
+  ordinals/labels refused with `RangeError`), `REVISION_SEQ` (> 0),
+  `PREVIOUS_EPM_CID`, `EXPIRES_AT_MS` (> 0), `REVOKED` (`true` only),
+  `TRANSPORT_BINDING_SIGNATURE` (lowercase hex), and `PHOTO_CID`.
+- Every Rule 9 field is omitted when absent, empty, zero, `false`, or
+  `UNSPECIFIED`, so all EPM 1.0.12 and 1.0.13 conformance vectors project
+  byte-for-byte identically and verify unchanged.
+- Verified byte-for-byte identical against Go
+  `space-data-network/sdn-server/internal/epm.EPMSigningPayload` over a real
+  SDS v1.363.0 `$EPM` binary.
+- Only the version number changed in the native sources.
+
 ## 2.5.0 (2026-12-20)
 
 ### EPM signing content follows EPM 1.0.13 (organization records)
