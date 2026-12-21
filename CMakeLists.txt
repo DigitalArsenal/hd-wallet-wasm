@@ -31,7 +31,7 @@ cmake_minimum_required(VERSION 3.16...3.28)
 
 # Version
 set(HD_WALLET_VERSION_MAJOR 2)
-set(HD_WALLET_VERSION_MINOR 5)
+set(HD_WALLET_VERSION_MINOR 6)
 set(HD_WALLET_VERSION_PATCH 0)
 
 project(HDWalletWasm
