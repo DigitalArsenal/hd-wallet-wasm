@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.6.1 (2026-12-21)
+
+### EPM signing content follows EPM 1.0.15 Rule 10
+
+DigitalArsenal/spacedatanetwork-stack#3233, part of #1959.
+
+- `buildEPMSigningContent` (and so `signEPMContent` and `verifyEPMSignature`)
+  projects EPM as `spacedatastandards.org` `v1.364.0`
+  `schema/EPM/CANONICAL_SERIALIZATION.md` Rule 10 states:
+  `ORGANIZATION_SIZE` (`TIER` as `epmSizeTier` enum name omitted at
+  `UNSPECIFIED`, `BASIS` as `epmSizeBasis` enum name omitted at `UNSPECIFIED`,
+  `BASIS_VALUE` positive integer omitted at `0`, trimmed strings
+  `STATED_VALUE`, `AS_OF`, `SOURCE_URL`, `RETRIEVED_AT`; object omitted when
+  empty) and `FOUNDING` (`YEAR` positive integer omitted at `0`, trimmed
+  strings `STATED_VALUE`, `SOURCE_URL`, `RETRIEVED_AT`; object omitted when
+  empty). Unknown `epmSizeTier` and `epmSizeBasis` ordinals/labels are
+  refused with `RangeError` (`verifyEPMSignature` returns `false`).
+- Every Rule 10 field is omitted when absent or empty, so all EPM 1.0.12,
+  1.0.13, and 1.0.14 records project byte-for-byte identically and verify
+  unchanged.
+- Bumped `wallet-ui` `spacedatastandards.org` devDependency and workspace lock
+  to `1.364.0`.
+- Extended `npm-publish.yml` registry visibility wait to avoid 60 s npm async
+  indexing timeouts.
+- Only the version number changed in the native sources.
+
 ## 2.6.0 (2026-12-21)
 
 ### EPM signing content follows EPM 1.0.14 Rule 9

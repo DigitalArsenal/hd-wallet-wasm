@@ -1,6 +1,6 @@
 {
   "name": "hd-wallet-ui",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "HD Wallet modal UI — login, keys, identity, trust map, and security bond. Attach to any button in your app.",
   "type": "module",
   "main": "./dist/compat/index.js",
@@ -61,7 +61,7 @@
     "test:browser": "playwright test --config test/browser/playwright.config.mjs"
   },
   "dependencies": {
-    "hd-wallet-wasm": "2.6.0"
+    "hd-wallet-wasm": "2.6.1"
   },
   "devDependencies": {
     "@noble/curves": "^1.9.7",
@@ -75,7 +75,7 @@
     "flatbuffers": "^25.9.23",
     "flatc-wasm": "^26.1.32",
     "qrcode": "^1.5.3",
-    "spacedatastandards.org": "^1.93.3",
+    "spacedatastandards.org": "1.364.0",
     "vcard-cryptoperson": "^1.1.11",
     "vite": "^5.0.0",
     "vitest": "^4.0.18"

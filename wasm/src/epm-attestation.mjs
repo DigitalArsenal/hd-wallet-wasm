@@ -59,8 +59,8 @@ export function buildCanonicalPayload({
 // EPM Content Signing
 // =============================================================================
 
-// Enum names in ordinal order (SDS EPM 1.0.14, spacedatastandards.org v1.363.0).
-// The preimage carries the name, never the ordinal (annex rules 5, 6, 8 and 9).
+// Enum names in ordinal order (SDS EPM 1.0.15, spacedatastandards.org v1.364.0).
+// The preimage carries the name, never the ordinal (annex rules 5, 6, 8, 9 and 10).
 const EPM_ENTITY_TYPE_NAMES = ['User', 'Node', 'Organization'];
 const EPM_KEY_TYPE_NAMES = ['Signing', 'Encryption'];
 const EPM_KEY_ROLE_NAMES = [
@@ -74,6 +74,12 @@ const EPM_ORGANIZATION_ROLE_NAMES = [
 const EPM_ORGANIZATION_STATUS_NAMES = ['UNSPECIFIED', 'ACTIVE', 'ACQUIRED', 'DEFUNCT'];
 const EPM_CONTACT_KIND_NAMES = [
   'UNSPECIFIED', 'GENERAL', 'SALES', 'SUPPORT', 'PRESS', 'SECURITY', 'PROCUREMENT', 'CAREERS',
+];
+const EPM_SIZE_BASIS_NAMES = [
+  'UNSPECIFIED', 'EMPLOYEES', 'ANNUAL_REVENUE_USD', 'SATELLITES_OPERATED', 'LAUNCHES',
+];
+const EPM_SIZE_TIER_NAMES = [
+  'UNSPECIFIED', 'STARTUP_SEED', 'STARTUP_GROWTH', 'SMALL', 'MID', 'LARGE', 'PRIME',
 ];
 
 // An enum value this schema has no name for is from a later schema: the
@@ -123,7 +129,7 @@ function epmKnownEnumName(value, names, what) {
   else throw new TypeError(`EPM ${what} must be an enum ordinal or name`);
   if (name === undefined) {
     throw new EPMUnknownEnumError(
-      `EPM ${what} ${JSON.stringify(value)} has no name in EPM 1.0.14: a record from a later schema is refused`,
+      `EPM ${what} ${JSON.stringify(value)} has no name in EPM 1.0.15: a record from a later schema is refused`,
     );
   }
   return name;
@@ -261,6 +267,45 @@ function epmAddRule9Fields(content, epm) {
   epmAddStr(content, 'PHOTO_CID', g('PHOTO_CID'));
 }
 
+// The fields EPM 1.0.15 appends (annex rule 10, #3233 / #1959).
+// Both tables are omitted when absent or empty so pre-1.0.15 records
+// (1.0.12, 1.0.13, 1.0.14) project byte-identically.
+function epmAddRule10Fields(content, epm) {
+  const g = (k) => epmField(epm, k);
+  const size = g('ORGANIZATION_SIZE');
+  if (size != null) {
+    if (typeof size !== 'object') throw new TypeError('EPM ORGANIZATION_SIZE must be an object');
+    const s = {};
+    const sg = (kk) => epmField(size, kk);
+    const tier = sg('TIER');
+    if (tier != null) {
+      const name = epmKnownEnumName(tier, EPM_SIZE_TIER_NAMES, 'ORGANIZATION_SIZE.TIER');
+      if (name !== 'UNSPECIFIED') s.TIER = name;
+    }
+    const basis = sg('BASIS');
+    if (basis != null) {
+      const name = epmKnownEnumName(basis, EPM_SIZE_BASIS_NAMES, 'ORGANIZATION_SIZE.BASIS');
+      if (name !== 'UNSPECIFIED') s.BASIS = name;
+    }
+    epmAddPositiveInt(s, 'BASIS_VALUE', sg('BASIS_VALUE'));
+    for (const k of ['STATED_VALUE', 'AS_OF', 'SOURCE_URL', 'RETRIEVED_AT']) {
+      epmAddStr(s, k, sg(k));
+    }
+    if (Object.keys(s).length) content.ORGANIZATION_SIZE = s;
+  }
+  const founding = g('FOUNDING');
+  if (founding != null) {
+    if (typeof founding !== 'object') throw new TypeError('EPM FOUNDING must be an object');
+    const f = {};
+    const fg = (kk) => epmField(founding, kk);
+    epmAddPositiveInt(f, 'YEAR', fg('YEAR'));
+    for (const k of ['STATED_VALUE', 'SOURCE_URL', 'RETRIEVED_AT']) {
+      epmAddStr(f, k, fg(k));
+    }
+    if (Object.keys(f).length) content.FOUNDING = f;
+  }
+}
+
 /**
  * RFC 8785 (JCS) canonicalization: recursively sort object keys by UTF-16 code
  * units, then ECMAScript JSON.stringify (minimal escaping, no HTML escaping of
@@ -283,7 +328,7 @@ function epmJcsCanonicalize(value) {
 
 /**
  * Build the canonical EPM signing content: the JCS projection of
- * spacedatastandards.org schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.14.
+ * spacedatastandards.org schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.15.
  * Byte-identical to SDN Go (`sdn-server/internal/epm/signature.go`) and the
  * in-module C++ verifier (`common/epm BuildSigningContent` + `common/jcs`),
  * so a wallet signature over this content verifies isomorphically in Go, the
@@ -292,16 +337,18 @@ function epmJcsCanonicalize(value) {
  * omitted when UNSPECIFIED), nested ADDRESS, all public CryptoKey fields in
  * KEYS, CHAIN_PROOFS & DOMAIN_PROOFS arrays, SIGNATURE_ALGORITHM (rule 9,
  * omitted when empty), SIGNATURE_TIMESTAMP (integer, when nonzero), SIGNATURE
- * excluded, EPM 1.0.13 organization fields (rule 8), and EPM 1.0.14 lifecycle &
+ * excluded, EPM 1.0.13 organization fields (rule 8), EPM 1.0.14 lifecycle &
  * transport-binding fields (rule 9: REVISION_SEQ, PREVIOUS_EPM_CID,
- * EXPIRES_AT_MS, REVOKED, TRANSPORT_BINDING_SIGNATURE, PHOTO_CID).
- * A record that sets none of the 1.0.13/1.0.14 fields projects byte-identically
- * to earlier versions.
+ * EXPIRES_AT_MS, REVOKED, TRANSPORT_BINDING_SIGNATURE, PHOTO_CID), and EPM
+ * 1.0.15 sourced organization size & founding fields (rule 10:
+ * ORGANIZATION_SIZE, FOUNDING).
+ * A record that sets none of the 1.0.13/1.0.14/1.0.15 fields projects
+ * byte-identically to earlier versions.
  *
  * Throws a RangeError for an ENTITY_TYPE ordinal, KEYS[].KEY_ROLE,
- * ORGANIZATION_ROLES element, ORGANIZATION_STATUS or CONTACT_POINTS[].KIND with
- * no name in EPM 1.0.14 (a record from a later schema), and a TypeError for a
- * value of the wrong type.
+ * ORGANIZATION_ROLES element, ORGANIZATION_STATUS, CONTACT_POINTS[].KIND,
+ * ORGANIZATION_SIZE.TIER or ORGANIZATION_SIZE.BASIS with no name in EPM 1.0.15
+ * (a record from a later schema), and a TypeError for a value of the wrong type.
  *
  * @param {Object} epm - EPM fields as a plain object (schema UPPER_SNAKE keys;
  *   enum fields may be enum index or label)
@@ -394,6 +441,7 @@ export function buildEPMSigningContent(epm) {
 
   epmAddOrganizationFields(content, epm);
   epmAddRule9Fields(content, epm);
+  epmAddRule10Fields(content, epm);
 
   return new TextEncoder().encode(epmJcsCanonicalize(content));
 }
@@ -515,7 +563,7 @@ export function signEPMContent(wallet, epm, privateKey, options = {}) {
  * secp256k1 must be a strict DER ECDSA signature over SHA-256 of the canonical
  * content (hashed once), matching signEPMContent and the Go/C++ verifiers; a
  * signature over SHA-256(SHA-256(content)) does not verify. A record with an
- * enum value EPM 1.0.14 has no name for (a later schema) is refused: false.
+ * enum value EPM 1.0.15 has no name for (a later schema) is refused: false.
  *
  * @param {Object} wallet - Initialized HDWalletModule
  * @param {Object} epm - Full EPM object including SIGNATURE and SIGNATURE_TIMESTAMP
