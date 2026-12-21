@@ -11,7 +11,7 @@ import esbuild from 'esbuild';
 
 const uiRoot = fileURLToPath(new URL('../../', import.meta.url));
 const requireFromUi = createRequire(new URL('../../package.json', import.meta.url));
-const { chromium } = requireFromUi('playwright');
+const { chromium, webkit } = requireFromUi('playwright');
 
 const checks = [];
 function ok(label, detail) {
@@ -524,6 +524,83 @@ try {
       '3 two-step create+get accepts extra credProps extension key',
       result,
     );
+
+    // 3b. Empty/null create-time prf.results with enabled: true falls back cleanly to get()
+    const emptyResults = await page.evaluate(async () => {
+      const { WalletOriginController, createPasswordCredentialPrompt } = window.__PASSKEY_E2E__;
+      const runVariant = async (createResults) => {
+        localStorage.clear();
+        const rawId = Uint8Array.from({ length: 32 }, (_, i) => 0x30 + i).buffer;
+        const prfSeed = Uint8Array.from({ length: 32 }, (_, i) => 0x80 + i);
+        let createCount = 0;
+        let getCount = 0;
+        const credentials = {
+          async create() {
+            createCount += 1;
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({
+                credProps: { rk: true },
+                prf: { enabled: true, results: createResults },
+              }),
+            };
+          },
+          async get() {
+            getCount += 1;
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({
+                prf: { results: { first: prfSeed.slice().buffer } },
+              }),
+            };
+          },
+        };
+        const mount = document.getElementById('mount');
+        mount.replaceChildren();
+        const controller = new WalletOriginController({
+          credentials,
+          document,
+          registry: {},
+          relay: {},
+          wasm: {},
+          window,
+        });
+        const shown = createPasswordCredentialPrompt({
+          controller,
+          document,
+          mount,
+          offerRememberedUnlock: true,
+          title: 'Sign in',
+        });
+        mount.querySelector('input[name="username"]').value = 'empty_results_user';
+        mount.querySelector('input[name="password"]').value = 'Empty Results Fallback Passphrase!';
+        mount.querySelector('[data-wallet-remember="prf-only"]').checked = true;
+        mount.querySelector('[data-wallet-action="login"]').click();
+        const controls = await shown.promise;
+        await controller.unlockPassword(controls);
+        const status = controls.rememberStatus?.textContent ?? '';
+        controller.revokeNow('done');
+        return { createCount, getCount, status, saved: Boolean(localStorage.getItem('sdn.wallet.remembered.v2')) };
+      };
+      return {
+        emptyObj: await runVariant({}),
+        nullObj: await runVariant(null),
+      };
+    });
+    check(
+      emptyResults.emptyObj.createCount === 1
+        && emptyResults.emptyObj.getCount === 1
+        && emptyResults.emptyObj.saved
+        && emptyResults.emptyObj.status === 'Wallet remembered on this device.'
+        && emptyResults.nullObj.createCount === 1
+        && emptyResults.nullObj.getCount === 1
+        && emptyResults.nullObj.saved
+        && emptyResults.nullObj.status === 'Wallet remembered on this device.',
+      '3b create() returning prf: { enabled: true, results: {} | null } falls back cleanly to get()',
+      emptyResults,
+    );
     await context.close();
   }
 
@@ -633,6 +710,232 @@ try {
       { getterReads: result.getterReads, status: result.hostileAccessor.status },
     );
     await context.close();
+  }
+
+  // ── 5. Real Playwright WebKit (Safari engine) WebAuthn PRF setup, restore, fallback & diagnostics ──
+  {
+    const wkBrowser = await webkit.launch({ headless: true });
+    try {
+      const context = await wkBrowser.newContext();
+      const page = await context.newPage();
+      const pageErrors = [];
+      page.on('pageerror', (e) => pageErrors.push(e.message));
+      await page.goto(ORIGIN, { waitUntil: 'load' });
+      await page.waitForFunction(() => Boolean(window.__PASSKEY_E2E__));
+
+      const wkSetupPromise = page.evaluate(async () => {
+        const { WalletOriginController, createPasswordCredentialPrompt } = window.__PASSKEY_E2E__;
+        const rawId = Uint8Array.from({ length: 32 }, (_, i) => 0x51 + i).buffer;
+        const prfSeed = Uint8Array.from({ length: 32 }, (_, i) => 0xa1 + i);
+        let createCount = 0;
+        let getCount = 0;
+        let createdPlatformBuf = null;
+        let allowGet = false;
+
+        const credentials = {
+          async create(options) {
+            createCount += 1;
+            const firstIn = options?.publicKey?.extensions?.prf?.eval?.first;
+            if (!(firstIn instanceof Uint8Array) || firstIn.byteLength !== 32) {
+              throw new Error('Expected 32-byte Uint8Array prf.eval.first');
+            }
+            createdPlatformBuf = prfSeed.slice().buffer;
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({
+                credProps: { rk: true },
+                prf: { enabled: true, results: { first: createdPlatformBuf } },
+              }),
+            };
+          },
+          async get() {
+            getCount += 1;
+            if (!allowGet) {
+              throw new DOMException('Transient user activation consumed after create()', 'NotAllowedError');
+            }
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({
+                credProps: { rk: true },
+                prf: { results: { first: prfSeed.slice().buffer } },
+              }),
+            };
+          },
+        };
+
+        const mount = document.getElementById('mount');
+        mount.replaceChildren();
+        const controller = new WalletOriginController({
+          credentials,
+          document,
+          registry: {},
+          relay: {},
+          wasm: {},
+          window,
+        });
+        const shown = createPasswordCredentialPrompt({
+          controller,
+          document,
+          mount,
+          offerRememberedUnlock: true,
+          seedProfile: 'password-scrypt-v2',
+          title: 'Sign in',
+        });
+        const controls = await shown.promise;
+        const id1 = await controller.unlockPassword(controls);
+        const status = controls.rememberStatus?.textContent ?? '';
+        const wiped = new Uint8Array(createdPlatformBuf).every((b) => b === 0);
+        controller.revokeNow('done');
+
+        allowGet = true;
+        const controller2 = new WalletOriginController({
+          credentials,
+          document,
+          registry: {},
+          relay: {},
+          wasm: {},
+          window,
+        });
+        const id2 = await controller2.unlockRemembered();
+        controller2.revokeNow('done');
+        return {
+          ua: navigator.userAgent,
+          createCount,
+          getCount,
+          wiped,
+          status,
+          matched: id1.accountXpub === id2.accountXpub,
+          saved: Boolean(localStorage.getItem('sdn.wallet.remembered.v2')),
+        };
+      });
+
+      await page.locator('input[name="username"]').fill('webkit_user');
+      await page.locator('input[name="password"]').fill('WebKit Safari PRF Passphrase!');
+      await page.locator('[data-wallet-remember="prf-only"]').check();
+      await page.locator('[data-wallet-action="login"]').click();
+      const wkSingle = await wkSetupPromise;
+      check(
+        wkSingle.ua.includes('AppleWebKit')
+          && wkSingle.createCount === 1
+          && wkSingle.getCount === 1
+          && wkSingle.wiped
+          && wkSingle.saved
+          && wkSingle.matched
+          && wkSingle.status === 'Wallet remembered on this device.'
+          && pageErrors.length === 0,
+        '5a real WebKit (Safari engine) single-ceremony create-time PRF + credProps seals and restores via trusted DOM submit',
+        { createCount: wkSingle.createCount, getCount: wkSingle.getCount, matched: wkSingle.matched, wiped: wkSingle.wiped },
+      );
+
+      // 5b: WebKit empty prf.results fallback + bounded NotAllowedError + hostile getter rejection
+      const wkEdge = await page.evaluate(async () => {
+        const { WalletOriginController, createPasswordCredentialPrompt } = window.__PASSKEY_E2E__;
+        const run = async (credentials) => {
+          localStorage.clear();
+          const mount = document.getElementById('mount');
+          mount.replaceChildren();
+          const controller = new WalletOriginController({
+            credentials,
+            document,
+            registry: {},
+            relay: {},
+            wasm: {},
+            window,
+          });
+          const shown = createPasswordCredentialPrompt({
+            controller,
+            document,
+            mount,
+            offerRememberedUnlock: true,
+            title: 'Sign in',
+          });
+          mount.querySelector('input[name="username"]').value = 'wk_edge';
+          mount.querySelector('input[name="password"]').value = 'WebKit Edge Case Passphrase!';
+          mount.querySelector('[data-wallet-remember="prf-only"]').checked = true;
+          mount.querySelector('[data-wallet-action="login"]').click();
+          const controls = await shown.promise;
+          const id = await controller.unlockPassword(controls);
+          const status = controls.rememberStatus?.textContent ?? '';
+          const saved = Boolean(localStorage.getItem('sdn.wallet.remembered.v2'));
+          controller.revokeNow('done');
+          return { signedIn: Boolean(id?.accountXpub), status, saved };
+        };
+
+        const rawId = Uint8Array.from({ length: 32 }, (_, i) => 0x60 + i).buffer;
+        const prfSeed = Uint8Array.from({ length: 32 }, (_, i) => 0xb0 + i);
+        let fallbackGetCalls = 0;
+        const emptyFallback = await run({
+          async create() {
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({ credProps: { rk: true }, prf: { enabled: true, results: {} } }),
+            };
+          },
+          async get() {
+            fallbackGetCalls += 1;
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({ prf: { results: { first: prfSeed.slice().buffer } } }),
+            };
+          },
+        });
+
+        const notAllowed = await run({
+          async create() {
+            throw new DOMException('Secret should never leak: webkit-secret', 'NotAllowedError');
+          },
+          async get() { throw new Error('must not call get'); },
+        });
+
+        let getterReads = 0;
+        const hostileResults = {};
+        Object.defineProperty(hostileResults, 'first', {
+          enumerable: true,
+          get() {
+            getterReads += 1;
+            return new ArrayBuffer(32);
+          },
+        });
+        const hostile = await run({
+          async create() {
+            return {
+              type: 'public-key',
+              rawId: rawId.slice(0),
+              getClientExtensionResults: () => ({ prf: { enabled: true, results: hostileResults } }),
+            };
+          },
+          async get() { throw new Error('must not call get'); },
+        });
+
+        return { emptyFallback, fallbackGetCalls, notAllowed, hostile, getterReads };
+      });
+
+      check(
+        wkEdge.emptyFallback.signedIn
+          && wkEdge.emptyFallback.saved
+          && wkEdge.fallbackGetCalls === 1
+          && wkEdge.emptyFallback.status === 'Wallet remembered on this device.'
+          && wkEdge.notAllowed.signedIn
+          && !wkEdge.notAllowed.saved
+          && !wkEdge.notAllowed.status.includes('webkit-secret')
+          && wkEdge.notAllowed.status === 'Wallet was not remembered: passkey confirmation was cancelled or timed out.'
+          && wkEdge.hostile.signedIn
+          && !wkEdge.hostile.saved
+          && wkEdge.getterReads === 0
+          && wkEdge.hostile.status === 'Wallet was not remembered: this passkey authenticator does not support WebAuthn PRF.'
+          && pageErrors.length === 0,
+        '5b real WebKit empty-results fallback, bounded NotAllowedError, and 0-read hostile getter rejection',
+        { fallbackGetCalls: wkEdge.fallbackGetCalls, getterReads: wkEdge.getterReads },
+      );
+
+      await context.close();
+    } finally {
+      await wkBrowser.close();
+    }
   }
 
   console.log(`PASS passkey-prf-e2e (${checks.length} checks)`);

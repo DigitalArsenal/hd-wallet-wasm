@@ -269,8 +269,15 @@ function creationPrfResult(snapshot) {
   }
   const resultsProp = ownDataProperty(prf, 'results');
   if (!resultsProp.valid) fail('WEBAUTHN_PRF_REQUIRED');
-  if (resultsProp.present && resultsProp.value !== undefined) {
-    return copyAndWipePrfFirst(resultsProp.value);
+  if (resultsProp.present && resultsProp.value !== undefined && resultsProp.value !== null) {
+    if (!ordinaryRecord(resultsProp.value)) {
+      fail('WEBAUTHN_PRF_REQUIRED');
+    }
+    const firstProp = ownDataProperty(resultsProp.value, 'first');
+    if (!firstProp.valid) fail('WEBAUTHN_PRF_REQUIRED');
+    if (firstProp.present && firstProp.value !== undefined) {
+      return copyAndWipePrfFirst(resultsProp.value);
+    }
   }
   if (enabledProp.value !== true) {
     fail('WEBAUTHN_PRF_REQUIRED');
