@@ -59,10 +59,13 @@ export function buildCanonicalPayload({
 // EPM Content Signing
 // =============================================================================
 
-// Enum names in ordinal order (SDS EPM 1.0.13, spacedatastandards.org v1.353.0).
-// The preimage carries the name, never the ordinal (annex rules 5, 6 and 8).
+// Enum names in ordinal order (SDS EPM 1.0.14, spacedatastandards.org v1.363.0).
+// The preimage carries the name, never the ordinal (annex rules 5, 6, 8 and 9).
 const EPM_ENTITY_TYPE_NAMES = ['User', 'Node', 'Organization'];
 const EPM_KEY_TYPE_NAMES = ['Signing', 'Encryption'];
+const EPM_KEY_ROLE_NAMES = [
+  'UNSPECIFIED', 'TRANSPORT_PEER_ID', 'IDENTITY_SIGNING', 'ENCRYPTION', 'PUBLICATION_SIGNING',
+];
 const EPM_ORGANIZATION_ROLE_NAMES = [
   'UNSPECIFIED', 'OPERATOR', 'LAUNCH_PROVIDER', 'SATELLITE_MANUFACTURER',
   'LAUNCH_VEHICLE_MANUFACTURER', 'COMPONENT_SUPPLIER', 'GROUND_SEGMENT', 'SSA_PROVIDER',
@@ -120,7 +123,7 @@ function epmKnownEnumName(value, names, what) {
   else throw new TypeError(`EPM ${what} must be an enum ordinal or name`);
   if (name === undefined) {
     throw new EPMUnknownEnumError(
-      `EPM ${what} ${JSON.stringify(value)} has no name in EPM 1.0.13: a record from a later schema is refused`,
+      `EPM ${what} ${JSON.stringify(value)} has no name in EPM 1.0.14: a record from a later schema is refused`,
     );
   }
   return name;
@@ -199,6 +202,65 @@ function epmAddOrganizationFields(content, epm) {
   });
 }
 
+// Positive integer field (e.g. REVISION_SEQ, EXPIRES_AT_MS): omit when absent or <= 0.
+function epmAddPositiveInt(obj, key, value) {
+  if (value == null) return;
+  const num = Number(value);
+  if (Number.isFinite(num) && num > 0) obj[key] = Math.trunc(num);
+}
+
+// Lowercase hex projection for binary fields (TRANSPORT_BINDING_SIGNATURE, rule 9).
+function epmAddBytesHex(obj, key, value) {
+  if (value == null) return;
+  if (typeof value === 'string') {
+    const t = epmTrim(value).toLowerCase();
+    if (t !== '') obj[key] = t;
+    return;
+  }
+  if (ArrayBuffer.isView(value) || Array.isArray(value)) {
+    const bytes = value instanceof Uint8Array
+      ? value
+      : ArrayBuffer.isView(value)
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+        : Uint8Array.from(value);
+    if (bytes.length > 0) {
+      let hex = '';
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      obj[key] = hex;
+    }
+    return;
+  }
+  throw new TypeError(`EPM ${key} must be a Uint8Array, byte array, or hex string`);
+}
+
+// The fields EPM 1.0.14 appends / binds (annex rule 9, #3234 / #3356).
+// Every field is omitted when absent, empty, zero, false, or UNSPECIFIED so
+// pre-1.0.14 records project byte-identically.
+function epmAddRule9Fields(content, epm) {
+  const g = (k) => epmField(epm, k);
+  epmAddStr(content, 'SIGNATURE_ALGORITHM', g('SIGNATURE_ALGORITHM'));
+  epmAddObjArray(content, 'DOMAIN_PROOFS', g('DOMAIN_PROOFS'), (d) => {
+    const e = {};
+    const dg = (kk) => epmField(d, kk);
+    epmAddStrArray(e, 'DOMAINS', dg('DOMAINS'));
+    epmAddStr(e, 'PUBLIC_KEY', dg('PUBLIC_KEY'));
+    epmAddStr(e, 'KEY_PATH', dg('KEY_PATH'));
+    epmAddStr(e, 'SIGNATURE', dg('SIGNATURE'));
+    epmAddStr(e, 'SIGNED_PAYLOAD', dg('SIGNED_PAYLOAD'));
+    epmAddStr(e, 'ALGORITHM', dg('ALGORITHM'));
+    epmAddStr(e, 'ENCODING', dg('ENCODING'));
+    return e;
+  });
+  epmAddPositiveInt(content, 'REVISION_SEQ', g('REVISION_SEQ'));
+  epmAddStr(content, 'PREVIOUS_EPM_CID', g('PREVIOUS_EPM_CID'));
+  epmAddPositiveInt(content, 'EXPIRES_AT_MS', g('EXPIRES_AT_MS'));
+  if (g('REVOKED') === true) content.REVOKED = true;
+  epmAddBytesHex(content, 'TRANSPORT_BINDING_SIGNATURE', g('TRANSPORT_BINDING_SIGNATURE'));
+  epmAddStr(content, 'PHOTO_CID', g('PHOTO_CID'));
+}
+
 /**
  * RFC 8785 (JCS) canonicalization: recursively sort object keys by UTF-16 code
  * units, then ECMAScript JSON.stringify (minimal escaping, no HTML escaping of
@@ -221,21 +283,25 @@ function epmJcsCanonicalize(value) {
 
 /**
  * Build the canonical EPM signing content: the JCS projection of
- * spacedatastandards.org schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.13.
- * Byte-identical to the in-module verifier (common/epm BuildSigningContent +
- * common/jcs Canonicalize), so a wallet signature over this content verifies
- * isomorphically in the browser and on wasmedge. Field set/rules: trim +
- * omit-empty strings, enum-label ENTITY_TYPE (always) / KEY_TYPE
- * (Signing|Encryption only), nested ADDRESS, all public CryptoKey fields in
- * KEYS, CHAIN_PROOFS arrays, SIGNATURE_TIMESTAMP (integer, when nonzero),
- * SIGNATURE excluded, and the EPM 1.0.13 organization fields of rule 8
- * (ORGANIZATION_ID, WEBSITE, EXTERNAL_IDENTIFIERS, ORGANIZATION_ROLES,
- * PARENT_ORGANIZATION_ID, ORGANIZATION_STATUS, LOGO_PROVENANCE, CONTACT_POINTS).
- * A record that sets none of the 1.0.13 fields projects exactly as before.
+ * spacedatastandards.org schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.14.
+ * Byte-identical to SDN Go (`sdn-server/internal/epm/signature.go`) and the
+ * in-module C++ verifier (`common/epm BuildSigningContent` + `common/jcs`),
+ * so a wallet signature over this content verifies isomorphically in Go, the
+ * browser, and WasmEdge. Field set/rules: trim + omit-empty strings, enum-label
+ * ENTITY_TYPE (always) / KEY_TYPE (Signing|Encryption only) / KEY_ROLE (rule 9,
+ * omitted when UNSPECIFIED), nested ADDRESS, all public CryptoKey fields in
+ * KEYS, CHAIN_PROOFS & DOMAIN_PROOFS arrays, SIGNATURE_ALGORITHM (rule 9,
+ * omitted when empty), SIGNATURE_TIMESTAMP (integer, when nonzero), SIGNATURE
+ * excluded, EPM 1.0.13 organization fields (rule 8), and EPM 1.0.14 lifecycle &
+ * transport-binding fields (rule 9: REVISION_SEQ, PREVIOUS_EPM_CID,
+ * EXPIRES_AT_MS, REVOKED, TRANSPORT_BINDING_SIGNATURE, PHOTO_CID).
+ * A record that sets none of the 1.0.13/1.0.14 fields projects byte-identically
+ * to earlier versions.
  *
- * Throws a RangeError for an ENTITY_TYPE ordinal, ORGANIZATION_ROLES element,
- * ORGANIZATION_STATUS or CONTACT_POINTS[].KIND with no name in EPM 1.0.13 (a
- * record from a later schema), and a TypeError for a value of the wrong type.
+ * Throws a RangeError for an ENTITY_TYPE ordinal, KEYS[].KEY_ROLE,
+ * ORGANIZATION_ROLES element, ORGANIZATION_STATUS or CONTACT_POINTS[].KIND with
+ * no name in EPM 1.0.14 (a record from a later schema), and a TypeError for a
+ * value of the wrong type.
  *
  * @param {Object} epm - EPM fields as a plain object (schema UPPER_SNAKE keys;
  *   enum fields may be enum index or label)
@@ -277,6 +343,11 @@ export function buildEPMSigningContent(epm) {
       epmAddStr(e, 'KEY_ADDRESS', kg('KEY_ADDRESS'));
       const kt = epmEnumName(kg('KEY_TYPE'), EPM_KEY_TYPE_NAMES);
       if (kt === 'Signing' || kt === 'Encryption') e.KEY_TYPE = kt;
+      const role = kg('KEY_ROLE');
+      if (role != null) {
+        const roleName = epmKnownEnumName(role, EPM_KEY_ROLE_NAMES, 'KEYS[].KEY_ROLE');
+        if (roleName !== 'UNSPECIFIED') e.KEY_ROLE = roleName;
+      }
       epmAddStr(e, 'KEY_PATH', kg('KEY_PATH'));
       epmAddStr(e, 'ALGORITHM', kg('ALGORITHM'));
       epmAddStr(e, 'ENCODING', kg('ENCODING'));
@@ -322,6 +393,7 @@ export function buildEPMSigningContent(epm) {
   }
 
   epmAddOrganizationFields(content, epm);
+  epmAddRule9Fields(content, epm);
 
   return new TextEncoder().encode(epmJcsCanonicalize(content));
 }
@@ -443,7 +515,7 @@ export function signEPMContent(wallet, epm, privateKey, options = {}) {
  * secp256k1 must be a strict DER ECDSA signature over SHA-256 of the canonical
  * content (hashed once), matching signEPMContent and the Go/C++ verifiers; a
  * signature over SHA-256(SHA-256(content)) does not verify. A record with an
- * enum value EPM 1.0.13 has no name for (a later schema) is refused: false.
+ * enum value EPM 1.0.14 has no name for (a later schema) is refused: false.
  *
  * @param {Object} wallet - Initialized HDWalletModule
  * @param {Object} epm - Full EPM object including SIGNATURE and SIGNATURE_TIMESTAMP

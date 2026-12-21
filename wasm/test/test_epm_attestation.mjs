@@ -131,3 +131,92 @@ test('EPM JCS: SIGNATURE_TIMESTAMP integer, omitted when zero', () => {
     'integer timestamp included',
   );
 });
+
+// EPM 1.0.14 Rule 9 (#3234 / #3356): SIGNATURE_ALGORITHM, DOMAIN_PROOFS,
+// KEYS[].KEY_ROLE, REVISION_SEQ, PREVIOUS_EPM_CID, EXPIRES_AT_MS, REVOKED,
+// TRANSPORT_BINDING_SIGNATURE, PHOTO_CID are signed when non-default and
+// omitted when default/empty/zero/false/UNSPECIFIED.
+test('EPM JCS Rule 9: 1.0.14 fields project inside preimage and omit defaults', () => {
+  const epm = {
+    ENTITY_TYPE: 'Node',
+    SIGNATURE_ALGORITHM: '  ml-dsa-65  ',
+    SIGNATURE_TIMESTAMP: 1797772800,
+    REVISION_SEQ: 7n,
+    PREVIOUS_EPM_CID: 'bafkreiprev001',
+    EXPIRES_AT_MS: 1800000000000n,
+    REVOKED: true,
+    TRANSPORT_BINDING_SIGNATURE: Uint8Array.from([0x0a, 0xbc, 0xff]),
+    PHOTO_CID: 'bafkreiphoto001',
+    KEYS: [
+      {
+        PUBLIC_KEY: 'aa11',
+        KEY_TYPE: 'Signing',
+        KEY_ROLE: 1, // TRANSPORT_PEER_ID
+        ALGORITHM: 'ed25519',
+      },
+      {
+        PUBLIC_KEY: 'bb22',
+        KEY_TYPE: 'Encryption',
+        KEY_ROLE: 0, // UNSPECIFIED -> omitted
+        ALGORITHM: 'x25519',
+      },
+    ],
+    DOMAIN_PROOFS: [
+      {
+        DNS_DOMAIN: 'deprecated.example.com', // MUST NEVER be projected
+        DOMAINS: ['  sdn.example.com ', '', '  ops.example.com'],
+        PUBLIC_KEY: 'aa11',
+        SIGNATURE: 'cafe',
+        SIGNED_PAYLOAD: 'beef',
+        ALGORITHM: 'ed25519',
+        ENCODING: 'raw-ed25519',
+      },
+      {
+        DNS_DOMAIN: 'only-deprecated.example.com', // empty after projection -> dropped
+        DOMAINS: ['   '],
+      },
+    ],
+    SIGNATURE: 'should-be-excluded',
+  };
+  const expect =
+    '{"DOMAIN_PROOFS":[{"ALGORITHM":"ed25519","DOMAINS":["sdn.example.com","ops.example.com"],' +
+    '"ENCODING":"raw-ed25519","PUBLIC_KEY":"aa11","SIGNATURE":"cafe","SIGNED_PAYLOAD":"beef"}],' +
+    '"ENTITY_TYPE":"Node","EXPIRES_AT_MS":1800000000000,' +
+    '"KEYS":[{"ALGORITHM":"ed25519","KEY_ROLE":"TRANSPORT_PEER_ID","KEY_TYPE":"Signing","PUBLIC_KEY":"aa11"},' +
+    '{"ALGORITHM":"x25519","KEY_TYPE":"Encryption","PUBLIC_KEY":"bb22"}],' +
+    '"PHOTO_CID":"bafkreiphoto001","PREVIOUS_EPM_CID":"bafkreiprev001","REVISION_SEQ":7,' +
+    '"REVOKED":true,"SIGNATURE_ALGORITHM":"ml-dsa-65","SIGNATURE_TIMESTAMP":1797772800,' +
+    '"TRANSPORT_BINDING_SIGNATURE":"0abcff"}';
+  assertEqual(decode(buildEPMSigningContent(epm)), expect, 'Rule 9 canonical JCS projection');
+
+  // Defaults/zeros/false/UNSPECIFIED omit cleanly so pre-1.0.14 records keep identical preimages.
+  const defaultsOnly = {
+    ENTITY_TYPE: 'User',
+    SIGNATURE_ALGORITHM: '   ',
+    REVISION_SEQ: 0,
+    PREVIOUS_EPM_CID: '',
+    EXPIRES_AT_MS: 0n,
+    REVOKED: false,
+    TRANSPORT_BINDING_SIGNATURE: new Uint8Array(0),
+    PHOTO_CID: ' ',
+    DOMAIN_PROOFS: [],
+    KEYS: [{ PUBLIC_KEY: 'aa', KEY_TYPE: 'Signing', KEY_ROLE: 'UNSPECIFIED' }],
+  };
+  assertEqual(
+    decode(buildEPMSigningContent(defaultsOnly)),
+    '{"ENTITY_TYPE":"User","KEYS":[{"KEY_TYPE":"Signing","PUBLIC_KEY":"aa"}]}',
+    'Rule 9 defaults omitted',
+  );
+
+  // Unknown KEY_ROLE ordinal must throw RangeError
+  let threw = false;
+  try {
+    buildEPMSigningContent({
+      ENTITY_TYPE: 'User',
+      KEYS: [{ PUBLIC_KEY: 'aa', KEY_TYPE: 'Signing', KEY_ROLE: 99 }],
+    });
+  } catch (err) {
+    threw = err instanceof RangeError && /EPM 1\.0\.14/.test(err.message);
+  }
+  assertEqual(threw, true, 'unknown KEYS[].KEY_ROLE ordinal refused');
+});

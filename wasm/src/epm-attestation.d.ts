@@ -60,10 +60,12 @@ export function buildCanonicalPayload(params: CanonicalPayloadParams): string;
 
 /**
  * The canonical (JCS) EPM signing content of spacedatastandards.org
- * schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.13, organization fields
- * included. Throws a RangeError for an ENTITY_TYPE ordinal, ORGANIZATION_ROLES
- * element, ORGANIZATION_STATUS or CONTACT_POINTS[].KIND with no name in EPM
- * 1.0.13 (a record from a later schema).
+ * schema/EPM/CANONICAL_SERIALIZATION.md for EPM 1.0.14 (rules 1–9: organization
+ * fields, SIGNATURE_ALGORITHM, DOMAIN_PROOFS, KEYS[].KEY_ROLE, REVISION_SEQ,
+ * PREVIOUS_EPM_CID, EXPIRES_AT_MS, REVOKED, TRANSPORT_BINDING_SIGNATURE, and
+ * PHOTO_CID). Throws a RangeError for an ENTITY_TYPE ordinal, KEYS[].KEY_ROLE,
+ * ORGANIZATION_ROLES element, ORGANIZATION_STATUS or CONTACT_POINTS[].KIND with
+ * no name in EPM 1.0.14 (a record from a later schema).
  */
 export function buildEPMSigningContent(epm: Record<string, unknown>): Uint8Array;
 
@@ -74,7 +76,7 @@ export function signEPMContent(
   options?: EpmSignatureOptions,
 ): EpmSignatureResult;
 
-/** False for a bad signature and for a record with an enum value EPM 1.0.13 has no name for. */
+/** False for a bad signature and for a record with an enum value EPM 1.0.14 has no name for. */
 export function verifyEPMSignature(
   wallet: HDWalletModule,
   epm: Record<string, unknown>,

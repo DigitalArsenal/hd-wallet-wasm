@@ -279,7 +279,7 @@ try {
   assert.ok(walletVerifies(verifyEPMSignature, decode(encode(padded)), v13.public_key_hex), 'whitespace around the organization strings is not signed content');
 
   // ---- 4. An ordinal with no name is refused, never projected under another name.
-  const refused = /has no name in EPM 1\.0\.13: a record from a later schema is refused/;
+  const refused = /has no name in EPM 1\.0\.14: a record from a later schema is refused/;
   const unknown = [
     ['ENTITY_TYPE 3', (o) => { o.ENTITY_TYPE = 3; }], ['ENTITY_TYPE -1', (o) => { o.ENTITY_TYPE = -1; }],
     ['ORGANIZATION_ROLES element 13', (o) => { o.ORGANIZATION_ROLES.push(13); }], ['ORGANIZATION_ROLES element 127', (o) => { o.ORGANIZATION_ROLES[0] = 127; }],
@@ -325,7 +325,7 @@ try {
   const randomRecord = () => {
     const r = new E.EPMT();
     for (const k of ['DN', 'LEGAL_NAME', 'FAMILY_NAME', 'GIVEN_NAME', 'ADDITIONAL_NAME', 'HONORIFIC_PREFIX', 'HONORIFIC_SUFFIX', 'JOB_TITLE',
-      'OCCUPATION', 'EMAIL', 'TELEPHONE', 'PHOTO', 'SIGNATURE', 'SIGNATURE_ALGORITHM']) r[k] = str();
+      'OCCUPATION', 'EMAIL', 'TELEPHONE', 'PHOTO', 'SIGNATURE']) r[k] = str();
     r.ADDRESS = maybe(() => new E.AddressT(str(), str(), str(), str(), str(), str()));
     r.ALTERNATE_NAMES = strs();
     r.MULTIFORMAT_ADDRESS = strs();
@@ -351,7 +351,81 @@ try {
     assert.equal(text(buildEPMSigningContent(plain)), text(shipped.buildEPMSigningContent(plain)), `random record ${i} as a plain object: as ${SHIPPED}`);
   }
 
-  console.log(`PASS: wallet EPM signing content follows EPM 1.0.13 (spacedatastandards.org ${version('spacedatastandards.org')} bindings, `
+  // ---- 7. EPM 1.0.14 Rule 9 (#3234 / #3356): SIGNATURE_ALGORITHM, DOMAIN_PROOFS,
+  // KEYS[].KEY_ROLE, REVISION_SEQ, PREVIOUS_EPM_CID, EXPIRES_AT_MS, REVOKED,
+  // TRANSPORT_BINDING_SIGNATURE, PHOTO_CID are signed when non-default, tamper-sensitive,
+  // and refuse unknown KEY_ROLE ordinals/labels.
+  const rule9Base = {
+    DN: 'Rule 9 Backbone Node',
+    ENTITY_TYPE: 'Node',
+    SIGNATURE_ALGORITHM: 'ed25519',
+    REVISION_SEQ: 4,
+    PREVIOUS_EPM_CID: 'bafkreiprevious0003',
+    EXPIRES_AT_MS: 1800000000000,
+    REVOKED: true,
+    TRANSPORT_BINDING_SIGNATURE: Uint8Array.from([0xde, 0xad, 0xbe, 0xef]),
+    PHOTO_CID: 'bafkreiphoto0004',
+    KEYS: [
+      { PUBLIC_KEY: testKeyHex, KEY_TYPE: 'Signing', KEY_ROLE: 'IDENTITY_SIGNING', ALGORITHM: 'ed25519' },
+      { PUBLIC_KEY: '00112233', KEY_TYPE: 'Signing', KEY_ROLE: 1, ALGORITHM: 'ed25519' },
+    ],
+    DOMAIN_PROOFS: [
+      {
+        DNS_DOMAIN: 'ignored.example.com',
+        DOMAINS: ['sdn.example.com', 'ops.example.com'],
+        PUBLIC_KEY: testKeyHex,
+        SIGNATURE: 'abcd',
+        SIGNED_PAYLOAD: '1234',
+        ALGORITHM: 'ed25519',
+        ENCODING: 'raw-ed25519',
+      },
+    ],
+  };
+  const r9Sig = signEPMContent(wallet, rule9Base, seed);
+  const r9Signed = { ...rule9Base, SIGNATURE: r9Sig.signature, SIGNATURE_TIMESTAMP: r9Sig.timestamp };
+  const r9Projected = JSON.parse(text(buildEPMSigningContent(r9Signed)));
+  assert.equal(r9Projected.SIGNATURE_ALGORITHM, 'ed25519');
+  assert.equal(r9Projected.REVISION_SEQ, 4);
+  assert.equal(r9Projected.PREVIOUS_EPM_CID, 'bafkreiprevious0003');
+  assert.equal(r9Projected.EXPIRES_AT_MS, 1800000000000);
+  assert.equal(r9Projected.REVOKED, true);
+  assert.equal(r9Projected.TRANSPORT_BINDING_SIGNATURE, 'deadbeef');
+  assert.equal(r9Projected.PHOTO_CID, 'bafkreiphoto0004');
+  assert.equal(r9Projected.KEYS[0].KEY_ROLE, 'IDENTITY_SIGNING');
+  assert.equal(r9Projected.KEYS[1].KEY_ROLE, 'TRANSPORT_PEER_ID');
+  assert.deepEqual(r9Projected.DOMAIN_PROOFS[0].DOMAINS, ['sdn.example.com', 'ops.example.com']);
+  assert.equal('DNS_DOMAIN' in r9Projected.DOMAIN_PROOFS[0], false, 'deprecated DNS_DOMAIN must never be projected');
+  assert.ok(walletVerifies(verifyEPMSignature, r9Signed, testKeyHex), 'Rule 9 signed EPM verifies');
+  assert.ok(nodeVerifies(buildEPMSigningContent(r9Signed), r9Signed, testKeyHex), 'Rule 9 signed EPM verifies in node:crypto');
+
+  const rule9Tampers = [
+    ['SIGNATURE_ALGORITHM', (o) => { o.SIGNATURE_ALGORITHM = 'ml-dsa-65'; }],
+    ['REVISION_SEQ', (o) => { o.REVISION_SEQ = 5; }],
+    ['PREVIOUS_EPM_CID', (o) => { o.PREVIOUS_EPM_CID = 'bafkreitampered'; }],
+    ['EXPIRES_AT_MS', (o) => { o.EXPIRES_AT_MS = 1800000000001; }],
+    ['REVOKED', (o) => { o.REVOKED = false; }],
+    ['TRANSPORT_BINDING_SIGNATURE', (o) => { o.TRANSPORT_BINDING_SIGNATURE = Uint8Array.from([0xde, 0xad, 0xbe, 0xee]); }],
+    ['PHOTO_CID', (o) => { o.PHOTO_CID = 'bafkreiphototampered'; }],
+    ['KEYS[0].KEY_ROLE', (o) => { o.KEYS = o.KEYS.map((k, idx) => (idx === 0 ? { ...k, KEY_ROLE: 'PUBLICATION_SIGNING' } : k)); }],
+    ['DOMAIN_PROOFS[0].DOMAINS', (o) => { o.DOMAIN_PROOFS = [{ ...o.DOMAIN_PROOFS[0], DOMAINS: ['evil.example.com'] }]; }],
+  ];
+  for (const [field, mutate] of rule9Tampers) {
+    const mutated = structuredClone(r9Signed);
+    mutate(mutated);
+    assert.equal(walletVerifies(verifyEPMSignature, mutated, testKeyHex), false, `Rule 9 tamper ${field} rejected`);
+  }
+  assert.throws(
+    () => buildEPMSigningContent({ ENTITY_TYPE: 'Node', KEYS: [{ PUBLIC_KEY: 'aa', KEY_TYPE: 'Signing', KEY_ROLE: 99 }] }),
+    (e) => e instanceof RangeError && refused.test(e.message),
+    'Rule 9 unknown KEY_ROLE ordinal refused',
+  );
+  assert.equal(
+    walletVerifies(verifyEPMSignature, { ...r9Signed, KEYS: [{ PUBLIC_KEY: testKeyHex, KEY_TYPE: 'Signing', KEY_ROLE: 'UNKNOWN_ROLE' }] }, testKeyHex),
+    false,
+    'Rule 9 unknown KEY_ROLE label returns false in verifyEPMSignature',
+  );
+
+  console.log(`PASS: wallet EPM signing content follows EPM 1.0.14 (rules 1–9, spacedatastandards.org ${version('spacedatastandards.org')} bindings, `
     + `native module ${nativeLabel}): the 1.0.12 and organization vectors are their `
     + `preimages and verify (node:crypto and verifyEPMSignature); signEPMContent signs the organization fields; ${tampers.length} single-field `
     + `changes each break verification; ${omissions.length} rule-8 omission and trim cases project as the annex states; ${unknown.length} unknown ordinals and 3 unknown labels refused (verify false, build and sign throw); `
